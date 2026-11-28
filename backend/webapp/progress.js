@@ -6,11 +6,13 @@
 
   // ---- the period filter (PRG-5): applies to the whole screen, All time by default
 
-  App.period = { key: "all", start: null, end: null };
+  // Opening the app shows today's hours; a longer period is one tap away and stays chosen until the app closes
+  App.period = { key: "today", start: null, end: null };
 
   function monthStart(iso) { return iso.slice(0, 8) + "01"; }
   function setPeriod(key) {
     const today = App.today;
+    if (key === "today") App.period = { key, start: today, end: today };
     if (key === "all") App.period = { key, start: null, end: null };
     if (key === "month") App.period = { key, start: monthStart(today), end: today };
     if (key === "last") {
@@ -18,13 +20,18 @@
       App.period = { key, start: monthStart(end), end };
     }
   }
+  /** "Today" follows the calendar: an app left open past midnight shows the new day */
+  function currentPeriod() {
+    if (App.period.key === "today") setPeriod("today");
+    return App.period;
+  }
   function periodLabel() {
     const p = App.period;
     if (p.key === "custom") return `${App.day(p.start)} – ${App.day(p.end)}`;
-    return t({ all: "All time", month: "This month", last: "Last month" }[p.key]);
+    return t({ today: "Today", all: "All time", month: "This month", last: "Last month" }[p.key]);
   }
   App.periodChips = function () {
-    const items = [["all", "All time"], ["month", "This month"], ["last", "Last month"], ["custom", "Custom"]];
+    const items = [["today", "Today"], ["all", "All time"], ["month", "This month"], ["last", "Last month"], ["custom", "Custom"]];
     return `<div class="scroll-x" role="group" aria-label="${esc(t("Period"))}">${items.map(([k, label]) =>
       `<button class="pill" data-act="period" data-key="${k}" aria-pressed="${App.period.key === k}">${esc(k === "custom" && App.period.key === "custom" ? periodLabel() : t(label))}</button>`).join("")}</div>`;
   };
@@ -315,6 +322,7 @@
     section: "progress",
     async render() {
       if (App.cache.justLinked) return linkedView(App.cache.justLinked);
+      currentPeriod();
       const [data, account] = await Promise.all([
         App.get("/progress", { start: App.period.start, end: App.period.end }),
         App.cache.link ? Promise.resolve(App.cache.link) : App.get("/link"),
@@ -333,7 +341,10 @@
       if (account.step === "linked" && !account.account_active) html += accountBlock(account);
       html += App.periodChips() + totalHero(data);
       html += App.labelRow(t("Your phone"), t("1 per worker")) + data.phones.map((p) => App.phoneCard(p)).join("");
-      if (!data.total.recordings) html += App.info(t("No recordings were found yet. They appear here after UseMinute receives them."));
+      if (!data.total.recordings) {
+        html += App.period.key === "all" ? App.info(t("No recordings were found yet. They appear here after UseMinute receives them."))
+          : App.info(t(App.period.key === "today" ? "No recordings today yet. To see earlier days, choose another period above." : "No recordings in this period."));
+      }
       if (data.rate_missing) html += App.info(t("Some recording time falls on days without a pay rate, so it is in no amount yet. An administrator sets the rate."), true);
       if (account.step === "linked" && account.account_active) html += accountBlock(account);
       html += App.note(t("Amounts in so'm") + " · " + App.synced(data.synced_at));
@@ -445,6 +456,7 @@
     section: "progress",
     back: (p, q) => (q.user ? `#/payments/worker/${q.user}` : q.from === "money" ? "#/payments/money" : "#/progress"),
     async render(p, q) {
+      currentPeriod();
       const key = JSON.stringify([q.email, q.user, App.period.start, App.period.end]);
       {  // fresh on every visit, with every day closed
         const data = await App.get("/recordings/days", { email: q.email, user_id: q.user, start: App.period.start, end: App.period.end, limit: 30 });
