@@ -28,6 +28,8 @@ from backend.services.amounts import STATUSES, Split
 log = logging.getLogger(__name__)
 
 FRESH = timedelta(minutes=10)
+# A tap on the refresh button asks again unless the copy is newer than this
+TAP_GAP = timedelta(seconds=15)
 ID_LENGTH = (1, 12)
 MS_PER_HOUR = 3_600_000
 
@@ -98,25 +100,27 @@ async def _failed(pid: str, error: str) -> None:
         await s.commit()
 
 
-async def refresh(settings: Settings, pid: str, *, force: bool = False) -> None:
-    """Ask the camera bot again when the copy is older than FRESH (or `force`). A failure keeps the copy and
-    is remembered, so the screen can say how old it is; the next look tries again after a minute."""
+async def refresh(settings: Settings, pid: str, *, force: bool = False) -> bool:
+    """Ask the camera bot again when the copy is older than FRESH, or, with `force` (the refresh button),
+    older than TAP_GAP. A failure keeps the copy and is remembered, so the screen can say how old it is; the
+    next look tries again after a minute. False when the camera bot didn't answer."""
     async with db.ReadSession() as s:
         sync = await s.get(EntitySync, pid)
     now = clock.now()
-    if not force and sync and (
-        (sync.synced_at and now - sync.synced_at < FRESH) or (sync.error and sync.tried_at and now - sync.tried_at < timedelta(minutes=1))
-    ):
-        return
+    if sync and sync.synced_at and now - sync.synced_at < (TAP_GAP if force else FRESH):
+        return True
+    if not force and sync and sync.error and sync.tried_at and now - sync.tried_at < timedelta(minutes=1):
+        return False
     try:
         data = await fetch(settings, pid)
     except ReportError as e:
         log.warning("Camera days of %s: %s", pid, e)
         await _failed(pid, str(e))
-        return
+        return False
     async with db.WriteSession() as s:
         await store(s, pid, data)
         await s.commit()
+    return True
 
 
 # ---- logging in and out

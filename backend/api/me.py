@@ -182,6 +182,18 @@ async def _fresh(session, settings, user) -> None:
         await entity.refresh(settings, link.participant_id)
 
 
+@router.post("/entity/refresh")
+async def entity_refresh(user: CurrentUser, session: SessionDep, settings: SettingsDep) -> dict:
+    """The refresh button: ask the camera bot for the worker's camera days now."""
+    link = await entity.current(session, user.id)
+    if link is None:
+        raise AppError("entity_not_linked", "You are not logged in with a Unique ID", 409)
+    await session.commit()  # nothing waits on the database while the camera bot answers
+    if not await entity.refresh(settings, link.participant_id, force=True):
+        raise AppError("entity_refresh_failed", "We couldn't reach the camera records just now. Please try again in a minute.", 502)
+    return {"ok": True}
+
+
 @router.get("/entity/progress")
 async def entity_progress(user: CurrentUser, session: SessionDep, settings: SettingsDep,
                           start: date | None = None, end: date | None = None) -> dict:

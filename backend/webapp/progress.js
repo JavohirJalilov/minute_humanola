@@ -613,6 +613,25 @@
     return html;
   }
 
+  App.actions["entity-refresh"] = async (el) => {
+    if (el.classList.contains("spin")) return;
+    el.classList.add("spin");
+    el.disabled = true;
+    try {
+      await App.post("/entity/refresh");
+      App.haptic("success");
+      if (location.hash.startsWith("#/progress")) await App.refresh();
+      App.toast(t("Updated from Humanola Report"));
+    } catch (e) {
+      App.haptic("error");
+      App.toast(App.errorText(e));
+    } finally {
+      // the header is drawn again by a refresh; this button may be gone
+      el.classList.remove("spin");
+      el.disabled = false;
+    }
+  };
+
   App.actions["entity-out"] = async () => {
     const ok = await App.sheet({
       title: t("Log out of Unique ID {id}?", { id: App.me.entity_id }),

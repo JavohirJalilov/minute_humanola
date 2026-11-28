@@ -136,3 +136,25 @@ async def test_company_login_off_without_a_key(client, team, settings):
     r = await login(client, team.bek, "777")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "entity_off"
     assert (await client.get("/api/me", headers=auth(team.bek))).json()["entity_login"] is False
+
+
+async def test_the_refresh_button_asks_the_camera_bot_now(client, team, report, monkeypatch):
+    report["777"] = {"first_day": TODAY.isoformat(), "days": [day(TODAY, "GP-01", phone=False, hours=1)]}
+    await login(client, team.bek, "777")
+    report["777"] = {"first_day": YESTERDAY.isoformat(), "days": [day(YESTERDAY, "GP-02", phone=False, hours=3), day(TODAY, "GP-01", phone=False, hours=1)]}
+    calls = len(report["calls"])
+    assert (await client.post("/api/entity/refresh", headers=auth(team.bek))).status_code == 200
+    assert len(report["calls"]) == calls  # just fetched at login: a tap within TAP_GAP doesn't ask again
+    clock.shift(entity.TAP_GAP + timedelta(seconds=1))
+    assert (await client.post("/api/entity/refresh", headers=auth(team.bek))).status_code == 200
+    assert len(report["calls"]) == calls + 1
+    assert (await client.get("/api/entity/progress", headers=auth(team.bek))).json()["days"] == 2  # well before FRESH
+
+    # the camera bot is down: the button says so, the copy stays
+    async def down(_settings, pid):
+        raise entity.ReportError("down")
+    monkeypatch.setattr(entity, "fetch", down)
+    clock.shift(entity.TAP_GAP + timedelta(seconds=1))
+    r = await client.post("/api/entity/refresh", headers=auth(team.bek))
+    assert r.status_code == 502 and r.json()["detail"]["code"] == "entity_refresh_failed"
+    assert (await client.post("/api/entity/refresh", headers=auth(team.ali))).json()["detail"]["code"] == "entity_not_linked"
