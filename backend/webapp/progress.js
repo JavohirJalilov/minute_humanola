@@ -679,12 +679,33 @@
     return `<div class="list">${rows.map(recordingRow).join("")}</div>`;
   }
 
+  /** UseMinute's reasons ("Title: description", one per line) in the app's language: the title, a plain
+      explanation and a tip (backend/webapp/reasons.js). A reason not in the list shows as UseMinute wrote it. */
+  App.rejectReasons = function (text) {
+    const lines = [];
+    for (const raw of String(text || "").split("\n")) {
+      const line = raw.trim();
+      if (!line) continue;
+      if (line.startsWith("•") && lines.length) lines[lines.length - 1] += " " + line; // a list under the line above
+      else lines.push(line);
+    }
+    const col = Math.max(0, ["en", "uz", "ru"].indexOf(App.lang)), seen = new Set();
+    return lines.map((line) => {
+      const key = line.split(":")[0].trim().toLowerCase(), known = (window.REJECT_REASONS || {})[key];
+      if (seen.has(known ? key : line)) return "";
+      seen.add(known ? key : line);
+      if (!known) return `<span class="why">${esc(line)}</span>`;
+      const [title, why, tip] = known[col];
+      return `<span class="why"><b>${esc(title)}</b>: ${esc(why)}</span>${tip ? `<span class="tip">💡 ${esc(tip)}</span>` : ""}`;
+    }).join("");
+  };
+
   function feedback(r, withVideo = true) {
     const head = [r.verdict === "fraud" ? `<b class="c-rej">${esc(t("Fraud"))}</b>` : `<b>${esc(t("Feedback"))}</b>`];
     if (r.flagged_videos != null) head.push(esc(r.videos ? t("{flagged} of {videos} videos flagged", { flagged: r.flagged_videos, videos: r.videos }) : t("Videos flagged: {count}", { count: r.flagged_videos })));
-    const reasons = r.reason ? r.reason.split("\n").filter(Boolean) : [];
+    const reasons = App.rejectReasons(r.reason);
     return `<div class="feedback"><span>${head.join(" · ")}</span>
-      ${reasons.length ? reasons.map((x) => `<span class="why">${esc(x)}</span>`).join("") : `<span class="muted">${esc(t("UseMinute gave no reason"))}</span>`}
+      ${reasons || `<span class="muted">${esc(t("UseMinute gave no reason"))}</span>`}
       ${withVideo ? `<div class="player" data-player="${esc(r.id)}"><button class="btn sm ghost" data-act="video" data-id="${esc(r.id)}">▶ ${esc(t("Watch video"))}</button></div>` : ""}</div>`;
   }
 
@@ -697,7 +718,7 @@
   }
 
   function video(f, i) {
-    return `<figure class="clip"><figcaption>${esc(t("Video {n}", { n: i + 1 }))} ${f.flagged ? App.chip(t("Flagged"), "bad") : ""}${f.reason ? `<span class="why">${esc(f.reason)}</span>` : ""}</figcaption>
+    return `<figure class="clip"><figcaption>${esc(t("Video {n}", { n: i + 1 }))} ${f.flagged ? App.chip(t("Flagged"), "bad") : ""}${f.reason ? App.rejectReasons(f.reason) : ""}</figcaption>
       <video controls playsinline preload="metadata" src="${esc(f.url)}"></video>
       <button class="linkbtn muted" data-act="open-link" data-url="${esc(f.url)}">${esc(t("Doesn't play? Open it in the browser"))}</button></figure>`;
   }

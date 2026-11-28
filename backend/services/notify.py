@@ -32,7 +32,7 @@ from backend.models import (
 )
 from backend.roles import Role
 from backend import roles
-from backend.services import formats, outbox
+from backend.services import formats, outbox, reject_reasons
 from backend.texts import t
 
 REJECTIONS_SHOWN = 10
@@ -310,7 +310,9 @@ async def rejections(session: AsyncSession, settings: Settings) -> int:
         lang = user.language
         lines = [t(lang, "⛔ UseMinute rejected {count} of your recordings on <b>{email}</b>:", count=len(recordings), email=escape(recordings[0].email))]
         for r in recordings[-REJECTIONS_SHOWN:]:
-            reason = (r.rejection_reason or "").split("\n")[0][:150]
+            # the first reason: by its title in the worker's language when it is a known one (reject_reasons.py)
+            first = next(iter(reject_reasons.parse(r.rejection_reason)), None)
+            reason = ((first.text(lang).title if first.key else first.original) if first else "")[:150]
             line = f"• {formats.day(r.day)} · {formats.duration(r.duration_ms / 60000, lang)}"
             lines.append(line + (f" — {escape(reason)}" if reason else ""))
         if len(recordings) > REJECTIONS_SHOWN:

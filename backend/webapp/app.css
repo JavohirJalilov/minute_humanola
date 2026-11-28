@@ -324,3 +324,4 @@ textarea.input { height: auto; min-height: 88px; padding: 12px 14px; resize: ver
 .hdr-icon.spin .icon { animation: hdr-spin .9s linear infinite; }
 @keyframes hdr-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .hdr-icon.spin .icon { animation: none; opacity: .5; } }
+.feedback .tip, .clip figcaption .tip { color: var(--muted2); flex-basis: 100%; font-weight: 400; }
