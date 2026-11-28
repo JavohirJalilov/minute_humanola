@@ -20,8 +20,10 @@ PHONE_IGNORED = re.compile(r"[\s\-‐‑–()\[\]]")
 
 
 def default_language(telegram_language: str | None) -> str:
-    """Uzbek, or Russian when the person's Telegram is set to Russian (NFR-15)."""
-    return "ru" if (telegram_language or "").lower().startswith("ru") else "uz"
+    """The language of the person's Telegram: Russian or English when it is set to one of them, otherwise
+    Uzbek. They can change it later with /language or in the app."""
+    code = (telegram_language or "").lower()
+    return "ru" if code.startswith("ru") else "en" if code.startswith("en") else "uz"
 
 
 def clean_name(text: str | None) -> str:

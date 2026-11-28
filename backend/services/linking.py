@@ -26,6 +26,7 @@ from backend.models import (
     DoppiAccount,
     DoppiLink,
     EmailSwitchRequest,
+    EntityLink,
     InviteCode,
     LinkProgress,
     Phone,
@@ -82,6 +83,8 @@ async def _must_be_unlinked(session: AsyncSession, user: User) -> None:
     if await current_link(session, user.id):
         # LNK-13: one worker, one UseMinute email
         raise AppError("already_linked", "Your UseMinute account is already linked", 409)
+    if await session.scalar(select(EntityLink.id).where(EntityLink.user_id == user.id, EntityLink.unlinked_at.is_(None))):
+        raise AppError("entity_linked", "You are logged in with a Unique ID. Log out of it first.", 409)
 
 
 async def _send_times(session: AsyncSession, user_id: int) -> list:

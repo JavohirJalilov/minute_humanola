@@ -95,6 +95,7 @@
         <dt>${esc(t("Registered"))}</dt><dd>${esc(App.moment(u.registered_at))}</dd>
         <dt>${esc(t("Role"))}</dt><dd>${esc(App.roleName(u.role))}</dd>
         <dt>${esc(t("UseMinute email"))}</dt><dd>${d.email ? `<span class="mono">${esc(d.email)}</span>${d.account_active === false ? " " + App.chip(t("Off on UseMinute"), "bad") : ""}<br><small class="muted">${esc(t("linked {date}", { date: App.moment(d.linked_at) }))}</small>` : `<span class="muted">${esc(t("Not linked"))}</span>`}</dd>
+        ${d.entity_id ? `<dt>${esc(t("Unique ID"))}</dt><dd><span class="mono">${esc(d.entity_id)}</span> ${App.chip(t("Company worker"), "n")}<br><small class="muted">${esc(t("logged in {date}", { date: App.moment(d.entity_linked_at) }))}</small></dd>` : ""}
         <dt>${esc(t("Staff member"))}</dt><dd>${d.staff ? esc(d.staff.name) : `<span class="c-pen">${esc(t("No staff assigned"))}</span>`}</dd>
         ${d.workers ? `<dt>${esc(t("Workers"))}</dt><dd>${d.workers}</dd>` : ""}
       </dl></div>`;
@@ -123,6 +124,7 @@
       if (a.remove_admin) b("role-staff-from-admin", "Remove Admin");
       if (a.edit) b("edit-user", "Edit name or phone");
       if (a.unlink) b("unlink", "Unlink email", "danger");
+      if (a.entity_logout) b("entity-logout", "Log out of Unique ID", "danger");
       if (a.block) b("block", u.blocked ? "Unblock" : "Block", u.blocked ? "ghost" : "danger");
       if (buttons.length) html += App.labelRow(t("Actions")) + `<div style="display:flex;flex-direction:column;gap:8px">${buttons.join("")}</div>`;
       return html;
@@ -242,5 +244,15 @@
       onSubmit: (f) => App.post(`/users/${d.user.id}/unlink`, { keep_recordings: f.keep.value === "1" }),
     });
     if (ok) await done(t("Unlinked"));
+  };
+  App.actions["entity-logout"] = async () => {
+    const d = App.cache.profile;
+    const ok = await App.sheet({
+      title: t("Log {name} out of Unique ID {id}?", { name: d.user.name, id: d.entity_id }),
+      body: `<p class="lead">${esc(t("The ID becomes free, so its owner can log in with it. {name} can log in again with their own ID or email.", { name: d.user.name }))}</p>`,
+      submit: t("Log out"), danger: true,
+      onSubmit: () => App.post(`/users/${d.user.id}/entity-logout`),
+    });
+    if (ok) await done(t("Logged out"));
   };
 })();

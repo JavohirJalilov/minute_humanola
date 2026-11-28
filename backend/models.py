@@ -160,6 +160,61 @@ class EmailSwitchRequest(Base):
     )
 
 
+class EntityLink(Base):
+    """A company worker logged in with the Unique ID on their badge (the camera bot's worker ID) instead of a
+    UseMinute email. One current ID per user and one user per ID; logged-out rows stay as history."""
+
+    __tablename__ = "entity_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    participant_id: Mapped[str] = mapped_column(String(12))
+    linked_at: Mapped[datetime] = mapped_column(TZ)
+    unlinked_at: Mapped[datetime | None] = mapped_column(TZ)
+    unlinked_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    __table_args__ = (
+        Index("uq_entity_links_id_current", "participant_id", unique=True, sqlite_where=sql("unlinked_at IS NULL")),
+        Index("uq_entity_links_user_current", "user_id", unique=True, sqlite_where=sql("unlinked_at IS NULL")),
+    )
+
+
+class EntityDay(Base):
+    """A day a Unique ID wore a camera, copied from the camera bot (backend/services/entity.py). Every
+    refresh replaces all rows of the ID. Phones list the UseMinute emails they recorded under in that time
+    ([{email, from, to}], UTC ISO); other cameras carry the platform's counted hours."""
+
+    __tablename__ = "entity_days"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    participant_id: Mapped[str] = mapped_column(String(12))
+    day: Mapped[date] = mapped_column(Date)
+    camera: Mapped[str] = mapped_column(String(64))
+    camera_type: Mapped[str | None] = mapped_column(String(64))
+    phone: Mapped[bool] = mapped_column(Boolean, default=False)
+    shift: Mapped[int | None] = mapped_column(Integer)
+    shift_start: Mapped[str | None] = mapped_column(String(5))
+    shift_end: Mapped[str | None] = mapped_column(String(5))
+    window_from: Mapped[datetime] = mapped_column(TZ)
+    window_to: Mapped[datetime] = mapped_column(TZ)
+    emails: Mapped[list | None] = mapped_column(JSON)
+    hours: Mapped[float | None] = mapped_column(Float)
+
+    __table_args__ = (Index("ix_entity_days_id_day", "participant_id", "day"),)
+
+
+class EntitySync(Base):
+    """When the camera bot was last asked about an ID, and the last error if that failed."""
+
+    __tablename__ = "entity_sync"
+
+    participant_id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    synced_at: Mapped[datetime | None] = mapped_column(TZ)
+    tried_at: Mapped[datetime | None] = mapped_column(TZ)
+    first_day: Mapped[date | None] = mapped_column(Date)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
 class VerificationAttempt(Base):
     """A one-time code emailed to prove ownership of a UseMinute email. Only its hash is stored (NFR-5)."""
 

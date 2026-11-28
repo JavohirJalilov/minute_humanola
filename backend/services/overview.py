@@ -15,7 +15,7 @@ from backend.models import (
     ACCEPTED, AWAITING, FUNDING, PAYMENT, REC_PENDING, REC_REJECTED, DoppiLink, EmailSwitchRequest, Phone, Recording,
     StaffAssignment, Transfer, User,
 )
-from backend.services import amounts, doppi, formats, linking, people, transfers
+from backend.services import amounts, doppi, entity, formats, linking, people, transfers
 from backend.services.amounts import STATUSES, Money, Split
 
 LIST_LIMIT = 300
@@ -487,6 +487,7 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
     role = roles.role_of(target, settings)
     link = await session.scalar(select(DoppiLink).where(DoppiLink.user_id == target.id, DoppiLink.unlinked_at.is_(None)))
     switch = await linking.open_switch(session, target.id)
+    company = await entity.current(session, target.id)
     money = (await amounts.money_for(session, settings, [target.id]))[target.id]
     staff = await staff_of(session, target.id)
     viewer_super = roles.is_super_admin(viewer, settings)
@@ -511,6 +512,9 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
         },
         "email": link.email if link else None,
         "linked_at": iso(link.verified_at) if link else None,
+        # a company worker: the Unique ID they logged in with
+        "entity_id": company.participant_id if company else None,
+        "entity_linked_at": iso(company.linked_at) if company else None,
         "account_active": await linking.account_active(session, link.email) if link else None,
         "switch_request": linking.switch_out(switch),
         "staff": person(staff),
@@ -526,5 +530,6 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
             "edit": viewer_super,
             "unlink": open_to_viewer and link is not None,
             "decide_switch": open_to_viewer and switch is not None,
+            "entity_logout": open_to_viewer and company is not None,
         },
     }

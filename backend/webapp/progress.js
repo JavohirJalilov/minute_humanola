@@ -30,8 +30,8 @@
     if (p.key === "custom") return `${App.day(p.start)} – ${App.day(p.end)}`;
     return t({ today: "Today", all: "All time", month: "This month", last: "Last month" }[p.key]);
   }
-  App.periodChips = function () {
-    const items = [["today", "Today"], ["all", "All time"], ["month", "This month"], ["last", "Last month"], ["custom", "Custom"]];
+  App.periodChips = function (items) {
+    items = items || [["today", "Today"], ["all", "All time"], ["month", "This month"], ["last", "Last month"], ["custom", "Custom"]];
     return `<div class="scroll-x" role="group" aria-label="${esc(t("Period"))}">${items.map(([k, label]) =>
       `<button class="pill" data-act="period" data-key="${k}" aria-pressed="${App.period.key === k}">${esc(k === "custom" && App.period.key === "custom" ? periodLabel() : t(label))}</button>`).join("")}</div>`;
   };
@@ -198,7 +198,7 @@
   function linkForm(s) {
     if (s.step === "invite") {
       const locked = s.locked_until && new Date(s.locked_until) > new Date();
-      return linkHead(t("To see your recordings and earnings, link the UseMinute account your phone records under. It takes three short steps."))
+      return backToChoice() + linkHead(t("To see your recordings and earnings, link the UseMinute account your phone records under. It takes three short steps."))
         + `<form class="card" data-form="invite">
           <label class="field"><span>${esc(t("Invite code"))}</span>
             <input class="input code" name="code" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" ${locked ? "disabled" : ""} required></label>
@@ -209,7 +209,7 @@
     }
     if (s.step === "email") {
       const off = App.cache.offEmail;
-      return linkHead(t("Connect the email your phone records under. Your recordings and earnings will appear automatically."))
+      return backToChoice() + linkHead(t("Connect the email your phone records under. Your recordings and earnings will appear automatically."))
         + steps(0) + (App.cache.leftEmail ? App.info(t("You logged out of {email}. Its recordings stay in your earnings. Now enter the email of the account you record under.", { email: App.cache.leftEmail })) : "")
         + inviteFact(s.invite_code)
         + (off ? offCard(off) : "")
@@ -322,6 +322,7 @@
     section: "progress",
     async render() {
       if (App.cache.justLinked) return linkedView(App.cache.justLinked);
+      if (App.me.mode === "entity") return entityView();
       currentPeriod();
       const [data, account] = await Promise.all([
         App.get("/progress", { start: App.period.start, end: App.period.end }),
@@ -331,6 +332,11 @@
         const state = account;
         App.cache.link = null;
         if (state.step === "linked") return linkedView(state.email); // linked a moment ago, elsewhere
+        // first, how they record; someone already on the email or code step chose their own phone
+        if (App.cache.mode === "entity" && state.step !== "code") return entityLogin();
+        if ((state.step === "invite" && App.cache.mode !== "individual") || App.cache.mode === "pick") {
+          return chooser() + (data.phones.length ? App.labelRow(t("Earlier phone")) + data.phones.map((p) => App.phoneCard(p)).join("") : "");
+        }
         let html = linkForm(state);
         if (data.phones.length) html += App.labelRow(t("Earlier phone")) + data.phones.map((p) => App.phoneCard(p)).join("");
         return html;
@@ -350,21 +356,283 @@
       html += App.note(t("Amounts in so'm") + " · " + App.synced(data.synced_at));
       return html;
     },
-    mount(main) { mountCode(main); },
+    mount(main) {
+      mountCode(main);
+    },
   });
+
+  // ---- how they record: a company worker (Entity) or their own phone (Individual)
+
+  function chooser() {
+    const card = (mode, icon, title, text) => `<button class="card tap choice" data-act="choose-mode" data-mode="${mode}">
+      <div class="tile">${App.icon(icon, "sm")}</div>
+      <span class="main"><b>${esc(t(title))}</b><span>${esc(t(text))}</span></span>${App.icon("next", "sm")}</button>`;
+    return App.head(t("01 — My Progress"), t("How do you record?"))
+      + `<p class="lead">${esc(t("Choose how you work, to see your recording hours."))}</p>`
+      + card("entity", "badge", "Company worker", "The company gives you a camera or phone each day. Log in with the Unique ID on your badge.")
+      + card("individual", "phone", "Own phone", "You record on your own phone under your own UseMinute email. See your hours and earnings.");
+  }
+  function backToChoice() {
+    return `<button class="linkbtn" style="align-self:flex-start;font-size:13px" data-act="choose-mode" data-mode="pick">‹ ${esc(t("How do you record?"))}</button>`;
+  }
+  App.actions["choose-mode"] = (el) => { App.cache.mode = el.dataset.mode || null; App.cache.entityTab = "id"; App.render(); };
+  App.actions["entity-tab"] = (el) => { App.cache.entityTab = el.dataset.tab; App.render(true); };
+
+  function entityLogin() {
+    const tab = App.cache.entityTab || "id";
+    const tabs = `<div class="tabs" role="tablist">
+      <button role="tab" data-act="entity-tab" data-tab="id" aria-selected="${tab === "id"}">${esc(t("Unique ID"))}</button>
+      <button role="tab" data-act="entity-tab" data-tab="phone" aria-selected="${tab === "phone"}">${esc(t("Phone number"))} <span class="soon">${esc(t("Soon"))}</span></button></div>`;
+    const form = tab === "id"
+      ? `<form class="card" data-form="entity-id">
+          <label class="field"><span>${esc(t("Unique ID"))}</span>
+            <input class="input code" name="id" inputmode="numeric" pattern="[0-9 ]*" maxlength="14" autocomplete="off" placeholder="25177" required></label>
+          <small class="muted">${esc(t("The number on your badge, under the QR code. Your supervisor knows it too."))}</small>
+          <button class="btn lg">${esc(t("Log in"))}</button></form>`
+      : `<div class="card" style="gap:12px">
+          <label class="field"><span>${esc(t("Phone number"))}</span>
+            <span class="prefixed"><span class="prefix mono">+998</span><input class="input" inputmode="tel" placeholder="90 123 45 67" disabled></span></label>
+          ${App.info(t("Coming soon: logging in with your phone number. For now, use your Unique ID."))}
+          <button class="btn lg" data-act="entity-tab" data-tab="id">${esc(t("Use my Unique ID"))}</button></div>`;
+    return backToChoice() + App.head(t("01 — My Progress"), t("Company worker"))
+      + `<p class="lead">${esc(t("See the cameras you wore and your recording hours, day by day."))}</p>` + tabs + form;
+  }
+  App.forms["entity-id"] = async (f) => {
+    const button = f.querySelector("button");
+    button.disabled = true;
+    try {
+      await App.post("/entity/login", { id: f.id.value });
+      App.me = await App.get("/me");
+      App.cache.mode = null;
+      App.ent = { day: App.today, view: "day", showDays: false, cal: false, calMonth: null };
+      App.haptic("success");
+      await App.render();
+    } catch (e) {
+      App.haptic("error");
+      let box = f.querySelector("[data-error]");
+      if (!box) { box = document.createElement("p"); box.className = "error"; box.dataset.error = ""; button.before(box); }
+      box.textContent = App.errorText(e);
+      button.disabled = false;
+    }
+  };
+
+  // ---- dates written out in the user's language: "Yak, 29-noyabr 2026", "Вс, 29 ноября 2026"
+
+  const DOW = {
+    en: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    uz: ["Dush", "Sesh", "Chor", "Pays", "Juma", "Shan", "Yak"],
+    ru: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
+  };
+  const MON = {
+    en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+    uz: ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr"],
+    ru: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"],
+  };
+  const weekday = (iso) => (new Date(iso + "T12:00:00Z").getUTCDay() + 6) % 7; // Monday 0
+  /** "Sun, 29 November 2026"; short: "Sun, 29 Nov"; year false: "Sun, 29 November" */
+  App.dateText = function (iso, { short = false, year = true } = {}) {
+    const lang = DOW[App.lang] ? App.lang : "en";
+    const [y, m, d] = iso.split("-").map(Number);
+    let month = MON[lang][m - 1];
+    if (short) month = month.slice(0, 3);
+    const day = lang === "uz" ? `${d}-${month}` : `${d} ${month}`;
+    return `${DOW[lang][weekday(iso)]}, ${day}${year && !short ? " " + y : ""}`;
+  };
+  function rangeText(a, b) {
+    const lang = DOW[App.lang] ? App.lang : "en";
+    const [, m1, d1] = a.split("-").map(Number), [, m2, d2] = b.split("-").map(Number);
+    if (a === b) return App.dateText(a, { short: true });
+    const mon = (m) => MON[lang][m - 1].slice(0, 3);
+    if (m1 === m2) return lang === "uz" ? `${d1}–${d2}-${mon(m1)}` : `${d1}–${d2} ${mon(m1)}`;
+    return lang === "uz" ? `${d1}-${mon(m1)} – ${d2}-${mon(m2)}` : `${d1} ${mon(m1)} – ${d2} ${mon(m2)}`;
+  }
+
+  // ---- a company worker's hours: the camera they wore each day, its time and the reasons for rejections.
+  // Hours only: no money and no videos. A date bar on top picks the day (week strip, or the month calendar
+  // under the date), and Day / Week / Month / All the period around it.
+
+  App.ent = { day: null, view: "day", showDays: false, cal: false, calMonth: null };
+  const VIEWS = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["all", "All"]];
+  const minDate = (a, b) => (a < b ? a : b);
+  const mondayOf = (iso) => App.addDays(iso, -weekday(iso));
+
+  function entRange() {
+    const e = App.ent, today = App.today;
+    if (e.view === "day") return { start: e.day, end: e.day };
+    if (e.view === "week") { const mon = mondayOf(e.day); return { start: mon, end: minDate(App.addDays(mon, 6), today) }; }
+    if (e.view === "month") {
+      const first = monthStart(e.day), last = App.addDays(monthStart(App.addDays(first, 32)), -1);
+      return { start: first, end: minDate(last, today) };
+    }
+    return { start: null, end: null };
+  }
+  function entCaption(data) {
+    const e = App.ent, r = entRange();
+    if (e.view === "all") return t("All days") + (data.first_day ? " · " + t("since {date}", { date: App.dateText(data.first_day, { short: true }) }) : "");
+    if (e.view === "month") { const [y, m] = e.day.split("-").map(Number); return `${t(App.MONTHS[m - 1])} ${y}`; }
+    return rangeText(r.start, r.end);
+  }
+
+  function dateBar(worn) {
+    const e = App.ent, today = App.today, mon = mondayOf(e.day);
+    const strip = [0, 1, 2, 3, 4, 5, 6].map((i) => {
+      const iso = App.addDays(mon, i), lang = DOW[App.lang] ? App.lang : "en";
+      const cls = [iso === e.day && e.view !== "all" ? "on" : "", iso === today ? "today" : "", worn.has(iso) ? "worn" : ""].join(" ");
+      return `<button class="wd ${cls}" data-act="ent-day" data-day="${iso}" ${iso > today ? "disabled" : ""} aria-label="${esc(App.dateText(iso))}">
+        <span class="dow">${esc(DOW[lang][i])}</span><span class="num">${Number(iso.slice(8))}</span></button>`;
+    }).join("");
+    return `<section class="card datebar">
+      <div class="db-head">
+        <button class="iconbtn" data-act="ent-step" data-step="-7" aria-label="${esc(t("Previous week"))}">${App.icon("back", "sm")}</button>
+        <button class="db-label" data-act="ent-cal" aria-expanded="${e.cal}">${esc(App.dateText(e.day))} <span class="caret">▾</span></button>
+        <button class="iconbtn" data-act="ent-step" data-step="7" ${App.addDays(mon, 7) > today ? "disabled" : ""} aria-label="${esc(t("Next week"))}">${App.icon("next", "sm")}</button>
+      </div>
+      ${e.cal ? monthGrid(worn) : ""}
+      <div class="week">${strip}</div>
+      <div class="tabs" role="tablist">${VIEWS.map(([k, label]) =>
+        `<button role="tab" data-act="ent-view" data-view="${k}" aria-selected="${e.view === k}">${esc(t(label))}</button>`).join("")}</div>
+    </section>`;
+  }
+
+  function monthGrid(worn) {
+    const e = App.ent, today = App.today;
+    const month = e.calMonth || e.day.slice(0, 7);
+    const [y, m] = month.split("-").map(Number);
+    const first = monthStart(month + "-01"), days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const prev = App.addDays(first, -1).slice(0, 7), next = App.addDays(first, 32).slice(0, 7);
+    let cells = "";
+    for (let i = 0; i < weekday(first); i++) cells += "<span></span>";
+    for (let d = 1; d <= days; d++) {
+      const iso = `${month}-${String(d).padStart(2, "0")}`;
+      cells += `<button type="button" data-act="ent-pick" data-day="${iso}" ${iso > today ? "disabled" : ""}
+        class="${iso === e.day ? "on" : ""}${iso === today ? " today" : ""}${worn.has(iso) ? " worn" : ""}">${d}</button>`;
+    }
+    return `<div class="cal"><div class="cal-head">
+        <button type="button" class="iconbtn" data-act="ent-month" data-month="${prev}" aria-label="${esc(t("Previous month"))}">${App.icon("back", "sm")}</button>
+        <b>${esc(t(App.MONTHS[m - 1]))} ${y}</b>
+        <button type="button" class="iconbtn" data-act="ent-month" data-month="${next}" ${next > today.slice(0, 7) ? "disabled" : ""} aria-label="${esc(t("Next month"))}">${App.icon("next", "sm")}</button></div>
+      <div class="cal-grid">${App.WEEKDAYS.map((w) => `<i>${esc(t(w))}</i>`).join("")}${cells}</div></div>`;
+  }
+
+  function pickDay(iso) {
+    App.ent.day = minDate(iso, App.today);
+    if (App.ent.view === "all") App.ent.view = "day";
+    App.ent.cal = false;
+    App.haptic("select");
+    App.refresh();
+  }
+  App.actions["ent-day"] = (el) => pickDay(el.dataset.day);
+  App.actions["ent-pick"] = (el) => pickDay(el.dataset.day);
+  App.actions["ent-step"] = (el) => { App.ent.day = minDate(App.addDays(App.ent.day, Number(el.dataset.step)), App.today); App.refresh(); };
+  App.actions["ent-cal"] = () => { App.ent.cal = !App.ent.cal; App.ent.calMonth = null; App.refresh(); };
+  App.actions["ent-month"] = (el) => { App.ent.calMonth = el.dataset.month; App.refresh(); };
+  App.actions["ent-view"] = (el) => { App.ent.view = el.dataset.view; App.ent.cal = false; App.refresh(); };
+  App.actions["ent-days"] = () => { App.ent.showDays = !App.ent.showDays; App.refresh(); };
+  App.actions["ent-open"] = (el) => { App.ent.view = "day"; pickDay(el.dataset.day); };
+
+  function entityHero(data, caption) {
+    const s = data.total;
+    const part = (key, label, dot) => `<div><span class="k"><span class="dot ${dot}"></span>${esc(t(label))}</span>
+      <span class="t">${esc(App.dur(s[key].minutes))}</span><span class="m">${esc(App.recCount(s[key].recordings))}</span></div>`;
+    return `<section class="hero">
+      <div class="row"><span class="k">${esc(t(data.days === 1 ? "Total · 1 day" : "Total · {count} days", { count: data.days }))}</span>
+        <span class="sub ellipsis">${esc(data.cameras.join(", "))}</span></div>
+      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap"><span class="big" style="font-size:44px">${esc(App.dur(s.minutes))}</span>
+        <span style="font-size:14px;color:var(--hero-muted)">${esc(t("recorded"))}</span></div>
+      ${App.bar(s)}
+      <div class="split">${part("accepted", "Accepted", "acc")}${part("pending", "Pending", "pen")}${part("rejected", "Rejected", "rej")}</div>
+    </section>`;
+  }
+
+  /** 5.7/0.0/0.0 h: accepted, pending and rejected hours */
+  const hrs = (x) => (x.minutes / 60).toFixed(1);
+  const triple = (d) => `<span class="triple mono"><span class="c-acc">${hrs(d.accepted)}</span>/<span class="c-pen">${hrs(d.pending)}</span>/<span class="c-rej">${hrs(d.rejected)}</span><small>${esc(t("h"))}</small></span>`;
+
+  function shiftText(c) {
+    return c.shift ? t("Shift {n} · {start}–{end}", { n: c.shift.number, start: c.shift.start, end: c.shift.end }) : "";
+  }
+
+  /** One day in full: each camera worn, with its recordings and the reasons for rejections */
+  function dayDetail(d, rows) {
+    return d.cameras.map((c) => {
+      const head = `<div class="cam"><span class="tile">${App.icon(c.phone ? "phone" : "camera", "sm")}</span>
+        <span class="main"><b class="mono">${esc(c.camera)}</b><span>${esc([c.camera_type, shiftText(c)].filter(Boolean).join(" · "))}</span></span>
+        ${triple(c)}</div>`;
+      if (!c.phone) {
+        return `<section class="card day-cam">${head}${App.note(c.hours === null ? t("No hours from the platform for this day yet.") : t("Hours counted by the recording platform."))}</section>`;
+      }
+      const mine = (rows || []).filter((r) => r.camera === c.camera);
+      return `<section class="card day-cam">${head}${mine.length ? `<div class="list">${mine.map((r) => recordingRow(r, false)).join("")}</div>`
+        : App.empty(t("No recordings on this camera that day."))}</section>`;
+    }).join("");
+  }
+
+  function dayRow(d) {
+    return `<button class="item dayrow" data-act="ent-open" data-day="${esc(d.day)}">
+      <span class="main"><b>${esc(App.dateText(d.day, { short: true }))} · ${esc(d.cameras.map((c) => c.camera).join(", "))}</b></span>
+      ${triple(d)}</button>`;
+  }
+
+  async function entityView() {
+    if (!App.ent.day || App.ent.day > App.today) App.ent.day = App.today;
+    const range = entRange();
+    const data = await App.get("/entity/progress", range); // brings the camera days up to date first
+    const single = App.ent.view === "day";
+    const days = await App.get("/entity/days", { ...range, limit: single ? 1 : 100 });
+    const worn = new Set(data.worn || []);
+    App.cache.days = { days: days.days, has_more: days.has_more };
+    let html = App.head(t("01 — My Progress"), t("Recording time"))
+      + `<p class="muted" style="font-size:13px;margin:-6px 0 0">${esc(t("Unique ID"))} · <span class="mono">${esc(data.participant_id)}</span></p>`
+      + dateBar(worn)
+      + `<p class="db-caption">${App.icon("calendar", "sm")}<span>${esc(entCaption(data))}${App.ent.view === "all" ? "" : " · " + esc(t("by recording day"))}</span></p>`
+      + entityHero(data);
+    if (data.stale) html += App.info(t("We couldn't reach the camera records just now, so this may be a little out of date."), true);
+    if (!days.days.length) {
+      const none = {
+        day: App.ent.day === App.today ? "You haven't worn a camera today yet. To see earlier days, choose another period above." : "You didn't wear a camera this day.",
+        all: "No camera days yet. They appear here once your supervisor gives you a camera.",
+      };
+      html += App.info(t(none[App.ent.view] || "No camera days in this period."));
+    } else if (single) {
+      const d = days.days[0];
+      const rows = d.cameras.some((c) => c.phone) ? (await App.get("/entity/recordings", { day: d.day })).recordings : [];
+      html += App.labelRow(t("Camera you wore")) + dayDetail(d, rows);
+    } else {
+      const open = App.ent.showDays;
+      html += `<button class="btn ghost sm daysbtn" data-act="ent-days" aria-expanded="${open}">${esc(open ? t("Hide days") : t("Days") + " ›")}</button>`;
+      if (open) {
+        html += `<p class="db-legend">${esc(t("Hours: accepted / pending / rejected"))}</p>`
+          + `<div class="card list dayrows">${days.days.map(dayRow).join("")}</div>`;
+        if (days.has_more) html += App.note(t("Showing the latest {count} days. Choose a shorter period to see the others.", { count: days.days.length }));
+      }
+    }
+    html += App.labelRow(t("Account")) + `<div class="card" style="gap:10px">
+      <div class="fact" style="border:0;padding:0"><div><span class="k">${esc(t("Unique ID"))}</span><span class="v">${esc(data.participant_id)}</span></div></div>
+      <button class="btn ghost" data-act="entity-out">${esc(t("Log out"))}</button></div>`;
+    html += App.note(t("Review statuses can change after every sync.") + " " + App.synced(data.synced_at));
+    return html;
+  }
+
+  App.actions["entity-out"] = async () => {
+    const ok = await App.sheet({
+      title: t("Log out of Unique ID {id}?", { id: App.me.entity_id }),
+      body: `<p class="lead">${esc(t("You can log in again any time with your ID, or choose another way."))}</p>`,
+      submit: t("Log out"), danger: true,
+      onSubmit: () => App.post("/entity/logout"),
+    });
+    if (!ok) return;
+    App.me = await App.get("/me");
+    App.cache.mode = null;
+    await App.render();
+  };
 
   // ---- one phone's recordings (PRG-6): day by day, newest first. A day opens to show its recordings,
   // with the reviewer's reasons and the videos of rejected ones right there. Every day starts closed.
 
   const STATUS_CHIP = { accepted: ["Accepted", "ok"], pending: ["Pending", "wait"], rejected: ["Rejected", "bad"] };
-  const LOCALE = { en: "en-GB", uz: "uz-Latn-UZ", ru: "ru-RU" };
 
-  function dayName(iso) {
-    try {
-      const s = new Date(iso + "T12:00:00Z").toLocaleDateString(LOCALE[App.lang] || "en-GB", { weekday: "short", day: "numeric", month: "long", timeZone: "UTC" });
-      return s.charAt(0).toUpperCase() + s.slice(1);
-    } catch (e) { return App.day(iso); }
-  }
+  function dayName(iso) { return App.dateText(iso, { year: false }); }
+
   function hhmm(iso) { return App.moment(iso).slice(11); }
 
   function dayCard(d) {
@@ -392,21 +660,21 @@
     return `<div class="list">${rows.map(recordingRow).join("")}</div>`;
   }
 
-  function feedback(r) {
+  function feedback(r, withVideo = true) {
     const head = [r.verdict === "fraud" ? `<b class="c-rej">${esc(t("Fraud"))}</b>` : `<b>${esc(t("Feedback"))}</b>`];
     if (r.flagged_videos != null) head.push(esc(r.videos ? t("{flagged} of {videos} videos flagged", { flagged: r.flagged_videos, videos: r.videos }) : t("Videos flagged: {count}", { count: r.flagged_videos })));
     const reasons = r.reason ? r.reason.split("\n").filter(Boolean) : [];
     return `<div class="feedback"><span>${head.join(" · ")}</span>
       ${reasons.length ? reasons.map((x) => `<span class="why">${esc(x)}</span>`).join("") : `<span class="muted">${esc(t("UseMinute gave no reason"))}</span>`}
-      <div class="player" data-player="${esc(r.id)}"><button class="btn sm ghost" data-act="video" data-id="${esc(r.id)}">▶ ${esc(t("Watch video"))}</button></div></div>`;
+      ${withVideo ? `<div class="player" data-player="${esc(r.id)}"><button class="btn sm ghost" data-act="video" data-id="${esc(r.id)}">▶ ${esc(t("Watch video"))}</button></div>` : ""}</div>`;
   }
 
-  function recordingRow(r) {
+  function recordingRow(r, withVideo = true) {
     const [label, kind] = STATUS_CHIP[r.status] || ["Pending", "wait"];
     return `<div class="item col"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
       <div class="main"><b>${esc(hhmm(r.recorded_at))} · ${esc(App.dur(r.minutes))}</b>${r.task ? `<span>${esc(r.task)}</span>` : ""}</div>
-      <div class="end">${App.chip(t(label), kind)}${r.status !== "accepted" || r.amount === null ? "" : `<span class="mono muted" style="font-size:12px">${esc(App.money(r.amount))}</span>`}</div></div>
-      ${r.status === "rejected" ? feedback(r) : ""}</div>`;
+      <div class="end">${App.chip(t(label), kind)}${r.status !== "accepted" || r.amount == null ? "" : `<span class="mono muted" style="font-size:12px">${esc(App.money(r.amount))}</span>`}</div></div>
+      ${r.status === "rejected" ? feedback(r, withVideo) : ""}</div>`;
   }
 
   function video(f, i) {

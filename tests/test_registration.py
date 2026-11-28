@@ -13,9 +13,8 @@ PROFILE = {"first_name": "Aziz", "last_name": "Karimov", "username": "aziz_k", "
 
 
 async def begin(chat, telegram_id: int) -> None:
-    """Press Start and choose English, so the tests can read the bot's answers."""
+    """Press Start from a Telegram set to English, so the tests can read the bot's answers."""
     await chat.say(telegram_id, "/start", **PROFILE)
-    await chat.tap(telegram_id, "lang:en", **PROFILE)
 
 
 async def the_user(telegram_id: int) -> User | None:
@@ -29,11 +28,10 @@ async def the_user(telegram_id: int) -> User | None:
 async def test_start_name_phone_registers_a_worker(chat, client):
     await chat.say(7, "/start", **PROFILE)
     welcome, question = chat.telegram.messages(7)
-    assert "ism va familiyangizni" in question["text"]  # NFR-15: Uzbek unless Telegram is set to Russian
+    # no language question: the bot speaks the language of their Telegram (English here) straight away
+    assert "Welcome" in welcome["text"] and not buttons_of(welcome)
+    assert "first and last name" in question["text"]
     assert [b["text"] for b in buttons_of(question)] == ["Aziz Karimov"]  # ONB-2: one-tap suggestion
-    assert {b["callback_data"] for b in buttons_of(welcome)} == {"lang:uz", "lang:ru", "lang:en"}
-    await chat.tap(7, "lang:en", **PROFILE)
-    assert "first and last name" in chat.telegram.last(7)["text"]
 
     await chat.say(7, "  Aziz   Karimov ", **PROFILE)
     ask_phone = chat.telegram.last(7)
@@ -186,7 +184,9 @@ async def test_language_follows_telegram_and_can_be_changed(chat):
     await chat.say(7, "/start", first_name="Азиз", last_name="Каримов", language_code="ru")  # NFR-15
     assert "имя и фамилию" in chat.telegram.last(7)["text"]
     await chat.say(8, "/start", first_name="Aziz", last_name="Karimov", language_code="de")
-    assert "ism va familiyangizni" in chat.telegram.last(8)["text"]  # Uzbek unless Telegram is Russian
+    assert "ism va familiyangizni" in chat.telegram.last(8)["text"]  # Uzbek unless Telegram is Russian or English
+    await chat.say(9, "/start", first_name="Aziz", last_name="Karimov", language_code="en-GB")
+    assert "first and last name" in chat.telegram.last(9)["text"]
     await chat.tap(8, "lang:en", first_name="Aziz", last_name="Karimov", language_code="de")
     assert "first and last name" in chat.telegram.last(8)["text"]
     await chat.say(8, "Aziz Karimov", language_code="de")

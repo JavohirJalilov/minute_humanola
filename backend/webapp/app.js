@@ -95,6 +95,8 @@
     back: '<path d="M15 6l-6 6 6 6"/>',
     next: '<path d="M9 6l6 6-6 6"/>',
     phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+    camera: '<rect x="2.5" y="6.5" width="13" height="11" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>',
+    badge: '<rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M9.5 3v3h5V3"/><circle cx="12" cy="11.5" r="2.5"/><path d="M8 17.5c.6-1.7 2.1-2.7 4-2.7s3.4 1 4 2.7"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>',
     call: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>',
     send: '<path d="M21 3L10 14M21 3l-7 18-4-7-7-4 18-7z"/>',
@@ -398,6 +400,8 @@
 
   const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+  App.MONTHS = MONTHS;
+  App.WEEKDAYS = WEEKDAYS;
   const pad = (n) => String(n).padStart(2, "0");
   const isoOf = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
   /** "2026-11-19" → "19/11/2026" */
@@ -557,7 +561,7 @@
   App.actions["open-link"] = (el) => App.openLink(el.dataset.url);
 
   function nav(section) {
-    if (!App.me) return "";
+    if (!App.me || App.me.sections.length < 2) return ""; // one section (a company worker): nothing to switch to
     const names = { progress: "My Progress", payments: "Payments", users: "Users", useminute: "UseMinute" };
     return `<nav class="nav" aria-label="${esc(t("Sections"))}"><div>${App.me.sections.map((s) =>
       `<a href="#/${s}" ${s === section ? 'aria-current="page"' : ""}>${App.icon(s)}${esc(t(names[s]))}</a>`).join("")}</div></nav>`;
@@ -634,7 +638,8 @@
 
   App.start = async function () {
     const tgLang = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.language_code;
-    App.setLang(tgLang && tgLang.toLowerCase().startsWith("ru") ? "ru" : "uz"); // NFR-15, until the stored choice is known
+    const code = (tgLang || "").toLowerCase(); // Telegram's language until the stored choice is known
+    App.setLang(code.startsWith("ru") ? "ru" : code.startsWith("en") ? "en" : "uz");
     applyTheme();
     if (tg) {
       try {

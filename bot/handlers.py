@@ -111,8 +111,7 @@ async def start(update: Update, context: Context) -> None:
     context.user_data.update(step="name", lang=lang)
     await update.effective_chat.send_message(
         t(lang, "👋 Welcome! This bot shows what you earned for recording on your phone and keeps track of your payments."),
-        reply_markup=language_buttons(),
-    )
+    )  # in the language of their Telegram; /language and the app change it
     await _ask_name(update, context)
 
 

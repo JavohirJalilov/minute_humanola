@@ -64,6 +64,12 @@ class Settings(BaseSettings):
     # The very first sync reads this many days, to bring in the history
     doppi_initial_days: int = Field(365, ge=30)
 
+    # The camera bot (humanola-report): company workers log in with the Unique ID on their badge, and their
+    # camera days come from its read-only API. REPORT_API_KEY is one of its READONLY_API_KEYS; empty turns
+    # the company login off
+    report_url: str = "https://bot-report.humanola.uz"
+    report_api_key: str = ""
+
     # Email sender for verification codes (EXT-13): SMTP or a transactional provider's SMTP endpoint
     smtp_host: str = ""
     smtp_port: int = 587

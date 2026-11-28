@@ -11,7 +11,7 @@ from backend import jobs, roles
 from backend.deps import CurrentUser, SessionDep, SettingsDep, visible_user
 from backend.errors import AppError
 from backend.models import AppState, Recording, User
-from backend.services import amounts, doppi, linking, overview, registration
+from backend.services import amounts, doppi, entity, linking, overview, registration
 
 router = APIRouter(prefix="/api", tags=["me"])
 
@@ -32,6 +32,10 @@ class CodeIn(BaseModel):
     code: str = ""
 
 
+class EntityIn(BaseModel):
+    id: str = ""
+
+
 class SwitchIn(BaseModel):
     reason: str = Field("", max_length=1000)
 
@@ -43,11 +47,19 @@ async def me(user: CurrentUser, session: SessionDep, settings: SettingsDep) -> d
     staff = roles.is_staff(user, settings)
     admin = roles.is_admin(user, settings)
     bot = await session.get(AppState, "bot")
+    company = await entity.current(session, user.id)
+    linked = await linking.current_link(session, user.id) is not None
+    # Company workers see hours only: no money, so no Payments unless they are staff or Admins
+    hours_only = company is not None and not staff
     return {
         "user": {"id": user.id, "name": user.full_name, "phone": user.phone, "role": role, "language": user.language},
-        "linked": await linking.current_link(session, user.id) is not None,
+        "linked": linked or company is not None,
+        # how the user logged in: "entity" (company worker, Unique ID), "individual" (own UseMinute email) or None
+        "mode": "entity" if company else "individual" if linked else None,
+        "entity_id": company.participant_id if company else None,
+        "entity_login": entity.enabled(settings),
         # APP-2: Users is for Admins; the server refuses its data to everyone else as well
-        "sections": ["progress", "payments"] + (["users", "useminute"] if admin else []),
+        "sections": ["progress"] + ([] if hours_only else ["payments"]) + (["users", "useminute"] if admin else []),
         "payments": ["money"] + (["workers", "funds"] if staff else []) + (["staff"] if admin else []),
         # The first screen is My Progress for everyone
         "start": "progress",
@@ -145,6 +157,48 @@ async def _state(session, user) -> dict:
     state = await linking.state(session, user)
     await session.commit()  # release the database before the response goes out
     return state
+
+
+# ---- company workers: log in with the Unique ID on their badge, see hours only
+
+
+@router.post("/entity/login")
+async def entity_login(body: EntityIn, user: CurrentUser, session: SessionDep, settings: SettingsDep) -> dict:
+    link = await entity.login(session, settings, user, body.id)
+    return {"mode": "entity", "entity_id": link.participant_id}
+
+
+@router.post("/entity/logout")
+async def entity_logout(user: CurrentUser, session: SessionDep) -> dict:
+    await entity.logout(session, user)
+    return {"mode": None}
+
+
+async def _fresh(session, settings, user) -> None:
+    """Bring the copy of the worker's camera days up to date; the read starts over afterwards."""
+    link = await entity.current(session, user.id)
+    await session.commit()
+    if link is not None:
+        await entity.refresh(settings, link.participant_id)
+
+
+@router.get("/entity/progress")
+async def entity_progress(user: CurrentUser, session: SessionDep, settings: SettingsDep,
+                          start: date | None = None, end: date | None = None) -> dict:
+    await _fresh(session, settings, user)
+    return await entity.progress(session, user, start, end)
+
+
+@router.get("/entity/days")
+async def entity_days(user: CurrentUser, session: SessionDep, settings: SettingsDep,
+                      start: date | None = None, end: date | None = None,
+                      offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 30) -> dict:
+    return await entity.days(session, user, start, end, limit=limit, offset=offset)
+
+
+@router.get("/entity/recordings")
+async def entity_recordings(day: date, user: CurrentUser, session: SessionDep) -> dict:
+    return await entity.recordings(session, user, day)
 
 
 # ---- My Progress (section 7.2)

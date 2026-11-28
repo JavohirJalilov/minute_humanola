@@ -265,3 +265,55 @@ textarea.input { height: auto; min-height: 88px; padding: 12px 14px; resize: ver
 .picklist u { text-decoration: none; font-weight: 800; background: var(--chip-wait-bg); border-radius: 3px; }
 .picked .item { border: 1px solid var(--ink); border-radius: 12px; }
 .picklist [aria-checked="true"] .avatar { background: var(--ink); color: var(--surface); }
+
+/* How do you record: company worker or own phone */
+.card.choice { flex-direction: row; align-items: center; gap: 14px; font: inherit; color: inherit; }
+.card.choice .tile { width: 44px; height: 44px; flex-shrink: 0; }
+.card.choice .main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.card.choice .main b { font-size: 16px; font-weight: 600; }
+.card.choice .main span { font-size: 13px; line-height: 1.45; color: var(--muted2); }
+.tabs .soon { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 2px 6px; margin-left: 4px;
+  border-radius: 999px; background: var(--soft); color: var(--muted); vertical-align: 1px; }
+.prefixed { display: flex; align-items: stretch; }
+.prefixed .prefix { display: flex; align-items: center; padding: 0 12px; border: 1px solid var(--line2); border-right: 0;
+  border-radius: 12px 0 0 12px; background: var(--soft); font-size: 15px; }
+.prefixed .input { border-radius: 0 12px 12px 0; flex: 1; min-width: 0; }
+/* a company worker's day: one block per camera worn */
+.day-body .cam { display: flex; align-items: center; gap: 12px; padding: 12px 0 8px; }
+.day-body .cam + .list, .day-body .cam + .note, .day-body .cam + .empty { margin-bottom: 4px; }
+.day-body .cam .tile { width: 32px; height: 32px; flex-shrink: 0; }
+.day-body .cam .main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.day-body .cam .main b { font-size: 14px; }
+.day-body .cam .main span { font-size: 12px; color: var(--muted); }
+.day-body .cam .time { font-size: 14px; }
+/* a company worker's date bar: the date with a month calendar under it, the week, and the period */
+.datebar { gap: 12px; padding: 12px; }
+.db-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.db-label { border: 0; background: none; color: var(--ink); font: 600 16px var(--sans); cursor: pointer; padding: 6px 4px; }
+.db-label .caret { font-size: 11px; color: var(--muted); }
+.datebar .week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.datebar .wd { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0 10px; border: 0;
+  border-radius: 12px; background: none; color: var(--ink); cursor: pointer; }
+.datebar .wd .dow { font: 500 11px var(--mono); text-transform: uppercase; color: var(--muted); }
+.datebar .wd .num { font-size: 18px; font-weight: 600; }
+.datebar .wd.today .num { text-decoration: underline; text-underline-offset: 4px; }
+.datebar .wd.on { background: var(--ink); color: var(--surface); }
+.datebar .wd.on .dow { color: var(--surface); opacity: .75; }
+.datebar .wd:disabled { opacity: .35; cursor: default; }
+.datebar .wd.worn::after, .cal-grid button.worn::after { content: ""; position: absolute; bottom: 4px; left: 50%; width: 4px; height: 4px;
+  margin-left: -2px; border-radius: 50%; background: var(--acc); }
+.cal-grid button { position: relative; }
+.db-caption { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--muted2); }
+.db-legend { margin: 0; font-size: 12px; color: var(--muted); }
+.daysbtn { align-self: flex-start; }
+.dayrows { padding: 0; gap: 0; }
+.dayrow { width: 100%; border-left: 0; border-right: 0; border-top: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dayrow .main b { font-size: 14px; }
+.triple { font-size: 14px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.triple small { font-size: 11px; color: var(--muted); margin-left: 3px; font-weight: 400; }
+.day-cam { gap: 4px; }
+.day-cam .cam { display: flex; align-items: center; gap: 12px; }
+.day-cam .cam .tile { width: 36px; height: 36px; }
+.day-cam .cam .main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.day-cam .cam .main b { font-size: 15px; }
+.day-cam .cam .main span { font-size: 12px; color: var(--muted); }

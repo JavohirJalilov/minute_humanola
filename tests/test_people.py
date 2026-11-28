@@ -79,7 +79,7 @@ async def test_the_profile(client, team):
     assert user["registered_at"] and body["email"] == CAM and body["staff"]["name"] == "Sam Staff"
     assert (body["summary"]["earned"], body["summary"]["paid"], body["summary"]["remaining"]) == (60_000, 10_000, 50_000)
     assert body["actions"] == {"make_staff": True, "remove_staff": False, "make_admin": False, "remove_admin": False,
-                               "assign_staff": True, "block": True, "edit": False, "unlink": True, "decide_switch": False}
+                               "assign_staff": True, "block": True, "edit": False, "unlink": True, "decide_switch": False, "entity_logout": False}
     boss_view = (await client.get(f"/api/users/{team.ali.id}", headers=auth(team.boss))).json()["actions"]
     assert boss_view["make_admin"] and boss_view["edit"]
     assert (await client.get("/api/users/424242", headers=auth(team.admin))).status_code == 404

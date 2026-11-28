@@ -13,7 +13,7 @@ from backend.deps import AdminUser, SessionDep, SettingsDep
 from backend.errors import AppError
 from backend.models import AuditLog, User
 from backend import roles
-from backend.services import codes, doppi, overview, people, rates
+from backend.services import codes, doppi, entity, overview, people, rates
 
 router = APIRouter(prefix="/api", tags=["users"])
 
@@ -125,6 +125,14 @@ async def decide_switch(user_id: int, body: DecisionIn, user: AdminUser, session
     """Approve or decline a worker's request to log out of their UseMinute email."""
     outcome = await people.decide_switch(session, settings, user, await people.get_user(session, user_id), body.approve)
     return {"outcome": outcome}
+
+
+@router.post("/users/{user_id}/entity-logout")
+async def entity_logout(user_id: int, user: AdminUser, session: SessionDep) -> dict:
+    """Free a company worker's Unique ID, e.g. when someone else logged in with it by mistake."""
+    target = await people.get_user(session, user_id)
+    await entity.logout(session, target, actor=user)
+    return {"ok": True}
 
 
 # ---- settings (section 10)
