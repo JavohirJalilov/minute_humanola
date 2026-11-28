@@ -621,7 +621,7 @@
       await App.post("/entity/refresh");
       App.haptic("success");
       if (location.hash.startsWith("#/progress")) await App.refresh();
-      App.toast(t("Updated from Humanola Report"));
+      App.toast(t("Data updated"));
     } catch (e) {
       App.haptic("error");
       App.toast(App.errorText(e));

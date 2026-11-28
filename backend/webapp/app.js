@@ -394,7 +394,7 @@
       : (inTelegram ? `<button class="linkbtn" data-act="close">${esc(t("Close"))}</button>` : "<span></span>");
     // company workers: fetch their camera days from the camera bot (Humanola Report) again
     const refresh = App.me && App.me.mode === "entity"
-      ? `<button class="hdr-icon" data-act="entity-refresh" aria-label="${esc(t("Update from Humanola Report"))}" title="${esc(t("Update from Humanola Report"))}">${App.icon("useminute", "sm")}</button>` : "";
+      ? `<button class="hdr-icon" data-act="entity-refresh" aria-label="${esc(t("Update data"))}" title="${esc(t("Update data"))}">${App.icon("useminute", "sm")}</button>` : "";
     return `<header class="top">${left}${App.brand()}
       <div class="hdr-end">${refresh}<button class="lang" data-act="language" aria-label="${esc(t("Language"))}">${esc(App.lang)}</button></div></header>`;
   }
