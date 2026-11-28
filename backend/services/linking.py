@@ -25,6 +25,7 @@ from backend.models import (
     AppState,
     DoppiAccount,
     DoppiLink,
+    EmailSwitchRequest,
     InviteCode,
     LinkProgress,
     Phone,
@@ -105,7 +106,7 @@ async def state(session: AsyncSession, user: User) -> dict:
     """What the linking form shows right now."""
     link = await current_link(session, user.id)
     if link is not None:
-        return {"step": "linked", "email": link.email, "linked_at": link.verified_at.isoformat()}
+        return await _linked_state(session, user, link)
     now = clock.now()
     p = await session.get(LinkProgress, user.id)
     if p is None or p.invite_code_id is None:
@@ -322,6 +323,131 @@ async def _assign_from_invite(session: AsyncSession, settings: Settings, user: U
     audit.record(session, None, "staff.assigned", target_user_id=user.id, entity="user", entity_id=user.id,
                  staff_id=staff.id, source="invite_code", invite_code=invite.code)
     return staff
+
+
+# ---- logging out of the linked email, to link another one
+
+
+SWITCH_REASON_MAX = 300
+DECLINE_SHOWN = timedelta(days=14)
+
+
+async def account_active(session: AsyncSession, email: str) -> bool:
+    """Whether UseMinute still has this account switched on. Before the first sync nothing is known, so it
+    counts as on; once the account list is in, an email missing from it is off like a switched-off one."""
+    account = await session.get(DoppiAccount, email)
+    if account is not None:
+        return account.active
+    return not await session.scalar(select(DoppiAccount.email).limit(1))
+
+
+async def open_switch(session: AsyncSession, user_id: int) -> EmailSwitchRequest | None:
+    return await session.scalar(select(EmailSwitchRequest).where(
+        EmailSwitchRequest.user_id == user_id, EmailSwitchRequest.decided_at.is_(None)))
+
+
+def switch_out(r: EmailSwitchRequest | None) -> dict | None:
+    if r is None:
+        return None
+    return {"id": r.id, "email": r.email, "reason": r.reason, "created_at": r.created_at.isoformat(),
+            "outcome": r.outcome, "decided_at": r.decided_at.isoformat() if r.decided_at else None}
+
+
+async def _linked_state(session: AsyncSession, user: User, link: DoppiLink) -> dict:
+    """The linked email, whether UseMinute still has it on, and where a request to switch it stands."""
+    latest = await session.scalar(
+        select(EmailSwitchRequest).where(EmailSwitchRequest.user_id == user.id, EmailSwitchRequest.email == link.email)
+        .order_by(EmailSwitchRequest.created_at.desc(), EmailSwitchRequest.id.desc()).limit(1))
+    active = await account_active(session, link.email)
+    return {
+        "step": "linked",
+        "email": link.email,
+        "linked_at": link.verified_at.isoformat(),
+        # Off on UseMinute: the worker may log out on their own. On: an Admin approves a switch first
+        "account_active": active,
+        "can_leave": not active,
+        "switch_request": switch_out(latest if latest and latest.decided_at is None else None),
+        # Shown once so a declined request doesn't silently vanish; the bot told them as well
+        "switch_declined": switch_out(latest if latest and latest.outcome == "declined"
+                                      and clock.now() - latest.decided_at < DECLINE_SHOWN else None),
+    }
+
+
+async def release(session: AsyncSession, link: DoppiLink, actor_id: int | None, *, keep_recordings: bool = True,
+                  outcome: str = "closed", carry_invite: bool = False) -> None:
+    """End a link: the email is free again and an open switch request is closed with `outcome`. With
+    `carry_invite` the worker goes straight to the email step with the invite code they linked with,
+    as long as it is still active, instead of having to ask for a new one. Doesn't commit."""
+    now = clock.now()
+    link.unlinked_at = now
+    link.unlinked_by_id = actor_id
+    link.keep_recordings = keep_recordings
+    pending = await open_switch(session, link.user_id)
+    if pending is not None:
+        pending.decided_at, pending.decided_by_id, pending.outcome = now, actor_id, outcome
+    progress = await session.get(LinkProgress, link.user_id)
+    invite = await session.get(InviteCode, link.invite_code_id) if carry_invite and link.invite_code_id else None
+    if invite is not None and invite.is_active:
+        if progress is None:
+            progress = LinkProgress(user_id=link.user_id, wrong_codes=0)
+            session.add(progress)
+        progress.invite_code_id, progress.invite_code_at = invite.id, now
+        progress.wrong_codes, progress.locked_until, progress.pending_email = 0, None, None
+    elif progress is not None:
+        progress.invite_code_id = progress.invite_code_at = progress.pending_email = None
+    await session.flush()
+
+
+async def _linked(session: AsyncSession, user: User) -> DoppiLink:
+    link = await current_link(session, user.id)
+    if link is None:
+        raise AppError("not_linked", "No UseMinute email is linked", 409)
+    return link
+
+
+async def leave(session: AsyncSession, settings: Settings, user: User) -> str:
+    """Log out of a UseMinute email that UseMinute has switched off, so another one can be linked. Its
+    recordings stay in the worker's earnings. An active email needs an Admin's approval instead
+    (`request_switch`). Returns the email. Commits."""
+    link = await _linked(session, user)
+    if await account_active(session, link.email):
+        raise AppError("switch_needs_approval",
+                       "Your UseMinute account is active, so an administrator has to approve the switch. Send a request.", 409)
+    email = link.email
+    await release(session, link, user.id, outcome="closed", carry_invite=True)
+    audit.record(session, user.id, "link.left", target_user_id=user.id, entity="link", entity_id=link.id,
+                 email=email, reason="account_off")
+    await notify.left_switched_off(session, settings, user, email)
+    await session.commit()
+    return email
+
+
+async def request_switch(session: AsyncSession, settings: Settings, user: User, reason: str | None) -> EmailSwitchRequest:
+    """Ask the Admins to log this worker out of their active UseMinute email. One open request at a time. Commits."""
+    link = await _linked(session, user)
+    if not await account_active(session, link.email):
+        raise AppError("switch_not_needed", "This UseMinute account is switched off, so you can log out without asking.", 409)
+    if await open_switch(session, user.id):
+        raise AppError("switch_pending", "Your request is already waiting for an administrator", 409)
+    text = " ".join((reason or "").split())[:SWITCH_REASON_MAX]
+    r = EmailSwitchRequest(user_id=user.id, email=link.email, reason=text, created_at=clock.now())
+    session.add(r)
+    await session.flush()
+    audit.record(session, user.id, "link.switch_requested", target_user_id=user.id, entity="switch_request",
+                 entity_id=r.id, email=link.email, reason=text)
+    await notify.switch_requested(session, settings, user, r)
+    await session.commit()
+    return r
+
+
+async def cancel_switch(session: AsyncSession, user: User) -> None:
+    """The worker changed their mind. Commits."""
+    r = await open_switch(session, user.id)
+    if r is None:
+        raise AppError("switch_not_found", "There is no request waiting", 409)
+    r.decided_at, r.decided_by_id, r.outcome = clock.now(), user.id, "cancelled"
+    audit.record(session, user.id, "link.switch_cancelled", target_user_id=user.id, entity="switch_request", entity_id=r.id)
+    await session.commit()
 
 
 async def recordings_found(session: AsyncSession, email: str) -> int:

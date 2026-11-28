@@ -136,6 +136,27 @@ TEXTS: dict[str, tuple[str, str]] = {
     "cancelled": ("bekor qilingan", "отменено"),
     "voided": ("bekor qilingan (admin)", "аннулировано"),
     "Statement": ("Hisobot", "Выписка"),
+    # logging out of a UseMinute email
+    "🔁 {name} asks to log out of <b>{email}</b> and link another UseMinute email.": (
+        "🔁 {name} <b>{email}</b> dan chiqib, boshqa UseMinute emailini ulashni so'ramoqda.",
+        "🔁 {name} просит выйти из <b>{email}</b> и привязать другой email UseMinute.",
+    ),
+    "Approve or decline it in Users → Email switch.": (
+        "Uni Foydalanuvchilar → Email almashtirish bo'limida tasdiqlang yoki rad eting.",
+        "Одобрите или отклоните запрос в разделе Пользователи → Смена email.",
+    ),
+    "✅ Your request was approved: you are logged out of <b>{email}</b>. Open the app and enter your new UseMinute email.": (
+        "✅ So'rovingiz tasdiqlandi: <b>{email}</b> dan chiqdingiz. Ilovani oching va yangi UseMinute emailingizni kiriting.",
+        "✅ Ваш запрос одобрен: вы вышли из <b>{email}</b>. Откройте приложение и введите новый email UseMinute.",
+    ),
+    "⛔ Your request to log out of <b>{email}</b> was declined. Contact an administrator if you still need to switch.": (
+        "⛔ <b>{email}</b> dan chiqish so'rovingiz rad etildi. Agar baribir almashtirish kerak bo'lsa, administrator bilan bog'laning.",
+        "⛔ Ваш запрос на выход из <b>{email}</b> отклонён. Если смена всё ещё нужна, свяжитесь с администратором.",
+    ),
+    "ℹ️ {name} logged out of <b>{email}</b>, which is switched off on UseMinute. They can now link another email.": (
+        "ℹ️ {name} UseMinute'da o'chirilgan <b>{email}</b> dan chiqdi. Endi boshqa emailni ulashi mumkin.",
+        "ℹ️ {name} вышел(а) из <b>{email}</b>, который отключён в UseMinute. Теперь можно привязать другой email.",
+    ),
 }
 
 

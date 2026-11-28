@@ -23,6 +23,7 @@ from backend.models import (
     REC_REJECTED,
     VOIDED,
     DoppiLink,
+    EmailSwitchRequest,
     Recording,
     SyncState,
     Transfer,
@@ -208,6 +209,42 @@ def workers_moved(session: AsyncSession, workers: list[User], staff: User) -> No
         names += "\n" + t(staff.language, "…and {count} more", count=len(workers) - 30)
     outbox.send(session, staff, t(staff.language, "👷 {count} workers were moved to you:", count=len(workers)) + "\n" + names,
                 purpose="staff.assigned")
+
+
+async def switch_requested(session: AsyncSession, settings: Settings, worker: User, request: EmailSwitchRequest) -> None:
+    """A worker asks to log out of their active UseMinute email: every Admin can answer it in Users."""
+    for admin in await roles.admins(session, settings):
+        if admin.id == worker.id:
+            continue
+        lang = admin.language
+        text = t(lang, "🔁 {name} asks to log out of <b>{email}</b> and link another UseMinute email.",
+                 name=_contact(worker), email=escape(request.email))
+        if request.reason:
+            text += "\n" + t(lang, "Reason: {reason}", reason=escape(request.reason))
+        text += "\n" + t(lang, "Approve or decline it in Users → Email switch.")
+        outbox.send(session, admin, text, app_buttons(settings, lang), purpose="link.switch_requested")
+
+
+def switch_decided(session: AsyncSession, settings: Settings, worker: User, request: EmailSwitchRequest) -> None:
+    lang = worker.language
+    if request.outcome == "approved":
+        text = t(lang, "✅ Your request was approved: you are logged out of <b>{email}</b>. Open the app and enter your new UseMinute email.",
+                 email=escape(request.email))
+        outbox.send(session, worker, text, app_buttons(settings, lang), purpose="link.switch_approved")
+    else:
+        text = t(lang, "⛔ Your request to log out of <b>{email}</b> was declined. Contact an administrator if you still need to switch.",
+                 email=escape(request.email))
+        outbox.send(session, worker, text, purpose="link.switch_declined")
+
+
+async def left_switched_off(session: AsyncSession, settings: Settings, worker: User, email: str) -> None:
+    """For the record: a worker logged out of an email UseMinute had switched off. Nothing to approve."""
+    for admin in await roles.admins(session, settings):
+        if admin.id == worker.id:
+            continue
+        lang = admin.language
+        outbox.send(session, admin, t(lang, "ℹ️ {name} logged out of <b>{email}</b>, which is switched off on UseMinute. They can now link another email.",
+                                      name=_contact(worker), email=escape(email)), purpose="link.left")
 
 
 ROLE_NOTES = {

@@ -4,7 +4,7 @@
   "use strict";
   const { t, esc } = App;
 
-  const FILTERS = [["not_linked", "Not linked"], ["no_staff", "No staff"], ["owed", "Owed money"], ["blocked", "Blocked"]];
+  const FILTERS = [["switch", "Email switch"], ["not_linked", "Not linked"], ["no_staff", "No staff"], ["owed", "Owed money"], ["blocked", "Blocked"]];
 
   function listQuery() {
     const q = App.query();
@@ -13,7 +13,7 @@
 
   function workerRow(r) {
     const phone = r.phones ? t("1 phone") : t("No phone");
-    const flags = [r.not_linked ? App.chip(t("Not linked"), "wait") : "", r.no_staff ? App.chip(t("No staff"), "wait") : "", r.blocked ? App.chip(t("Blocked"), "bad") : ""].join("");
+    const flags = [r.switch ? App.chip(t("Email switch"), "wait") : "", r.not_linked ? App.chip(t("Not linked"), "wait") : "", r.no_staff ? App.chip(t("No staff"), "wait") : "", r.blocked ? App.chip(t("Blocked"), "bad") : ""].join("");
     const money = r.overpaid ? t("Overpaid {amount}", { amount: App.money(r.overpaid) }) : r.remaining ? t("Owed {amount}", { amount: App.money(r.remaining) }) : "";
     const tail = [money, r.staff ? t("Staff: {name}", { name: r.staff.name }) : ""].filter(Boolean).join(" · ");
     return `<a class="item" href="#/users/${r.id}"><div style="display:flex;gap:12px;align-items:center;min-width:0;flex:1">
@@ -94,10 +94,19 @@
         <dt>${esc(t("Telegram"))}</dt><dd>${u.username ? `<a href="https://t.me/${esc(u.username)}" target="_blank" rel="noopener">@${esc(u.username)}</a>` : `<span class="muted">${esc(t("no username"))}</span>`}</dd>
         <dt>${esc(t("Registered"))}</dt><dd>${esc(App.moment(u.registered_at))}</dd>
         <dt>${esc(t("Role"))}</dt><dd>${esc(App.roleName(u.role))}</dd>
-        <dt>${esc(t("UseMinute email"))}</dt><dd>${d.email ? `<span class="mono">${esc(d.email)}</span><br><small class="muted">${esc(t("linked {date}", { date: App.moment(d.linked_at) }))}</small>` : `<span class="muted">${esc(t("Not linked"))}</span>`}</dd>
+        <dt>${esc(t("UseMinute email"))}</dt><dd>${d.email ? `<span class="mono">${esc(d.email)}</span>${d.account_active === false ? " " + App.chip(t("Off on UseMinute"), "bad") : ""}<br><small class="muted">${esc(t("linked {date}", { date: App.moment(d.linked_at) }))}</small>` : `<span class="muted">${esc(t("Not linked"))}</span>`}</dd>
         <dt>${esc(t("Staff member"))}</dt><dd>${d.staff ? esc(d.staff.name) : `<span class="c-pen">${esc(t("No staff assigned"))}</span>`}</dd>
         ${d.workers ? `<dt>${esc(t("Workers"))}</dt><dd>${d.workers}</dd>` : ""}
       </dl></div>`;
+      // a waiting request to log out of the UseMinute email comes first: it is what the Admin came for
+      const r = d.switch_request;
+      if (r) {
+        html += `<div class="card warn" style="gap:10px"><b style="font-size:15px">${esc(t("Wants to switch email"))}</b>
+          <p class="lead" style="font-size:14px;margin:0">${esc(t("{name} asked on {date} to log out of {email} and link another UseMinute email.", { name: u.name, date: App.moment(r.created_at), email: r.email }))}</p>
+          ${r.reason ? `<p class="muted" style="font-size:13px;margin:0">“${esc(r.reason)}”</p>` : ""}
+          ${a.decide_switch ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="approve-switch">${esc(t("Approve"))}</button>
+            <button class="btn sm danger" data-act="decline-switch">${esc(t("Decline"))}</button></div>` : ""}</div>`;
+      }
       // the money summary from section 8
       html += `<section class="hero"><div class="row"><span class="k">${esc(t(s.overpaid ? "Overpaid" : "Remaining"))}</span></div>
         <span class="big">${esc(App.num(s.overpaid || s.remaining))} <small>${esc(App.currency())}</small></span>
@@ -197,6 +206,27 @@
       },
     });
     if (ok) await done(t("Saved"));
+  };
+
+  App.actions["approve-switch"] = async () => {
+    const d = profile();
+    const ok = await App.sheet({
+      title: t("Approve the switch?"),
+      body: `<p class="lead">${esc(t("{email} is unlinked from {name}. Recordings already counted stay in their earnings. They then enter a new email and confirm it with a code.", { email: d.switch_request.email, name: d.user.name }))}</p>`,
+      submit: t("Approve"),
+      onSubmit: () => App.post(`/users/${d.user.id}/switch-request`, { approve: true }),
+    });
+    if (ok) await done(t("Approved. {name} has been told.", { name: d.user.name }));
+  };
+  App.actions["decline-switch"] = async () => {
+    const d = profile();
+    const ok = await App.sheet({
+      title: t("Decline the switch?"),
+      body: `<p class="lead">${esc(t("{name} stays linked to {email}.", { email: d.switch_request.email, name: d.user.name }))}</p>`,
+      submit: t("Decline"), danger: true,
+      onSubmit: () => App.post(`/users/${d.user.id}/switch-request`, { approve: false }),
+    });
+    if (ok) await done(t("Declined. {name} has been told.", { name: d.user.name }));
   };
 
   App.actions.unlink = async () => {

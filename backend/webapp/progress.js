@@ -100,8 +100,93 @@
       <p class="lead" style="font-size:14px;margin:0">${esc(t("Contact us and we will send you one. Then come back here and enter it."))}</p>
       ${link ? `<button class="btn ghost" data-act="open-link" data-url="${esc(link)}">${App.icon("chat", "sm")}${esc(t("Contact us"))}</button>` : ""}</div>`;
   }
-  const linkInfo = () => App.info(t("One worker links one UseMinute email, which is one phone. If your UseMinute account changes, ask an administrator to update it."));
+  const linkInfo = () => App.info(t("One worker links one UseMinute email, which is one phone. To switch to another email later, use “Switch to another email” on My Progress."));
   const linkHead = (text) => App.head(t("01 — My Progress"), t("Link your UseMinute account")) + `<p class="lead">${esc(text)}</p>`;
+
+  /** The email the worker typed is switched off on UseMinute: say so plainly and offer the two ways out */
+  function offCard(email) {
+    const link = App.me.support;
+    return `<div class="card warn" role="alert" style="gap:10px">
+      <div style="display:flex;gap:10px;align-items:flex-start">${App.icon("info", "sm c-pen")}
+        <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><b style="font-size:15px">${esc(t("This account is switched off on UseMinute"))}</b>
+          <span class="mono ellipsis" style="font-size:13px">${esc(email)}</span></div></div>
+      <p class="lead" style="font-size:14px;margin:0">${esc(t("It can't be linked. Enter the email of the UseMinute account your phone records under now, or ask us to switch this one back on."))}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn sm" data-act="other-email">${esc(t("Use a different email"))}</button>
+        ${link ? `<button type="button" class="btn sm ghost" data-act="open-link" data-url="${esc(link)}">${App.icon("chat", "sm")}${esc(t("Contact us"))}</button>` : ""}
+      </div></div>`;
+  }
+  App.actions["other-email"] = () => {
+    App.cache.offEmail = null;
+    App.render(true).then(() => { const f = document.querySelector('[data-form="email"] input'); if (f) f.focus(); });
+  };
+
+  /** The linked email on My Progress: switched off on UseMinute (log out right here), or active (ask an
+      Admin, who approves the switch), and where such a request stands */
+  function accountBlock(s) {
+    if (!s || s.step !== "linked") return "";
+    const email = `<div><span class="k">${esc(t("UseMinute email"))}</span><span class="v">${esc(s.email)}</span></div>`;
+    if (!s.account_active) {
+      return `<div class="card warn" role="alert" style="gap:12px">
+        <div style="display:flex;gap:10px;align-items:flex-start">${App.icon("info", "sm c-pen")}
+          <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><b style="font-size:15px">${esc(t("UseMinute switched your account off"))}</b>
+            <span class="mono ellipsis" style="font-size:13px">${esc(s.email)}</span></div></div>
+        <p class="lead" style="font-size:14px;margin:0">${esc(t("New recordings won't arrive on this email. Log out and link the email you record under now. What you earned so far stays yours."))}</p>
+        <button class="btn" data-act="leave-email">${esc(t("Log out and use another email"))}</button>
+        ${App.me.support ? `<button class="btn ghost" data-act="open-link" data-url="${esc(App.me.support)}">${App.icon("chat", "sm")}${esc(t("Contact us"))}</button>` : ""}
+      </div>`;
+    }
+    let html = App.labelRow(t("Account"));
+    const r = s.switch_request;
+    if (r) {
+      html += `<div class="card" style="gap:10px"><div>${App.chip(t("Waiting for admin"), "wait")}</div><div class="fact" style="border:0;padding:0">${email}</div>
+        <p class="lead" style="font-size:14px;margin:0">${esc(t("You asked to log out of this email on {date}. An administrator will answer, and the bot will tell you.", { date: App.moment(r.created_at) }))}</p>
+        ${r.reason ? `<p class="muted" style="font-size:13px;margin:0">“${esc(r.reason)}”</p>` : ""}
+        <button class="linkbtn" style="align-self:flex-start;font-size:13px;text-decoration:underline" data-act="cancel-switch">${esc(t("Cancel request"))}</button></div>`;
+      return html;
+    }
+    html += `<div class="card" style="gap:10px"><div class="fact" style="border:0;padding:0">${email}</div>
+      ${s.switch_declined ? `<p class="c-rej" style="font-size:13px;margin:0">${esc(t("Your last request to switch was declined on {date}.", { date: App.moment(s.switch_declined.decided_at) }))}</p>` : ""}
+      <button class="btn ghost" data-act="ask-switch">${esc(t("Switch to another email"))}</button></div>`;
+    return html;
+  }
+
+  async function linkAction(path, body) {
+    const state = await App.post(path, body);
+    App.cache.link = state;
+    App.me.linked = state.step === "linked";
+    return state;
+  }
+  App.actions["leave-email"] = async () => {
+    const s = App.cache.account;
+    const ok = await App.sheet({
+      title: t("Log out of {email}?", { email: s.email }),
+      body: `<p class="lead">${esc(t("Recordings already counted stay in your earnings. Next you enter the email of your new UseMinute account and confirm it with a code."))}</p>`,
+      submit: t("Log out"), danger: true,
+      onSubmit: () => linkAction("/link/leave"),
+    });
+    if (!ok) return;
+    App.cache.leftEmail = s.email;
+    App.haptic("success");
+    await App.render();
+  };
+  App.actions["ask-switch"] = async () => {
+    const s = App.cache.account;
+    const ok = await App.sheet({
+      title: t("Switch to another email?"),
+      body: `<p class="lead">${esc(t("{email} is active on UseMinute, so an administrator approves the switch. Once approved you enter the new email here. What you earned so far stays yours.", { email: s.email }))}</p>
+        <label class="field"><span>${esc(t("Why do you want to switch? (optional)"))}</span>
+          <textarea class="input" name="reason" maxlength="300" placeholder="${esc(t("For example: I got a new phone"))}"></textarea></label>`,
+      submit: t("Send request"),
+      onSubmit: (f) => linkAction("/link/switch-request", { reason: f.reason.value }),
+    });
+    if (ok) { App.toast(t("Request sent. The bot will tell you the answer.")); App.haptic("success"); await App.refresh(); }
+  };
+  App.actions["cancel-switch"] = async () => {
+    const ok = await App.confirm(t("Cancel your request?"), t("You stay logged in to this email."), t("Cancel request"));
+    if (!ok) return;
+    try { await linkAction("/link/switch-request/cancel"); await App.refresh(); } catch (e) { App.toast(App.errorText(e)); }
+  };
 
   function linkForm(s) {
     if (s.step === "invite") {
@@ -116,10 +201,13 @@
         + contactCard() + linkInfo();
     }
     if (s.step === "email") {
+      const off = App.cache.offEmail;
       return linkHead(t("Connect the email your phone records under. Your recordings and earnings will appear automatically."))
-        + steps(0) + inviteFact(s.invite_code)
+        + steps(0) + (App.cache.leftEmail ? App.info(t("You logged out of {email}. Its recordings stay in your earnings. Now enter the email of the account you record under.", { email: App.cache.leftEmail })) : "")
+        + inviteFact(s.invite_code)
+        + (off ? offCard(off) : "")
         + `<form class="card" data-form="email">
-          <label class="field"><span>${esc(t("Email of your UseMinute account"))}</span>
+          <label class="field"><span>${esc(t(off ? "A different UseMinute email" : "Email of your UseMinute account"))}</span>
             <input class="input" type="email" name="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="name@example.com" required></label>
           <small class="muted">${esc(t("We send a 6-digit code to this email to check it is yours."))}</small>
           <button class="btn lg">${esc(t("Send code"))}</button></form>` + linkInfo();
@@ -156,6 +244,8 @@
     try {
       const state = await App.post(path, body);
       App.cache.link = state;
+      App.cache.offEmail = null;
+      if (state.step !== "email") App.cache.leftEmail = null;
       if (state.step === "linked") {
         App.me.linked = true;
         App.cache.justLinked = state.email;
@@ -164,6 +254,11 @@
       await App.render(true);
     } catch (e) {
       App.haptic("error");
+      if (e.code === "account_off" && path === "/link/email") {
+        App.cache.offEmail = (body.email || "").trim().toLowerCase();
+        await App.render(true);
+        return;
+      }
       // the reason stays under the field until the next try, so it can be read while correcting
       const form = button && button.closest("form");
       let box = form && form.querySelector("[data-error]");
@@ -220,9 +315,12 @@
     section: "progress",
     async render() {
       if (App.cache.justLinked) return linkedView(App.cache.justLinked);
-      const data = await App.get("/progress", { start: App.period.start, end: App.period.end });
+      const [data, account] = await Promise.all([
+        App.get("/progress", { start: App.period.start, end: App.period.end }),
+        App.cache.link ? Promise.resolve(App.cache.link) : App.get("/link"),
+      ]);
       if (!data.linked) {
-        const state = App.cache.link || (await App.get("/link"));
+        const state = account;
         App.cache.link = null;
         if (state.step === "linked") return linkedView(state.email); // linked a moment ago, elsewhere
         let html = linkForm(state);
@@ -230,10 +328,14 @@
         return html;
       }
       App.cache.link = null;
-      let html = App.head(t("01 — My Progress"), t("Recording time")) + App.periodChips() + totalHero(data);
+      App.cache.account = account;
+      let html = App.head(t("01 — My Progress"), t("Recording time"));
+      if (account.step === "linked" && !account.account_active) html += accountBlock(account);
+      html += App.periodChips() + totalHero(data);
       html += App.labelRow(t("Your phone"), t("1 per worker")) + data.phones.map((p) => App.phoneCard(p)).join("");
       if (!data.total.recordings) html += App.info(t("No recordings were found yet. They appear here after UseMinute receives them."));
       if (data.rate_missing) html += App.info(t("Some recording time falls on days without a pay rate, so it is in no amount yet. An administrator sets the rate."), true);
+      if (account.step === "linked" && account.account_active) html += accountBlock(account);
       html += App.note(t("Amounts in so'm") + " · " + App.synced(data.synced_at));
       return html;
     },

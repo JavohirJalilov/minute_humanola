@@ -14,7 +14,7 @@ from backend.config import Settings
 from backend.errors import AppError, forbidden, not_found
 from backend.models import DoppiLink, InviteCode, StaffAssignment, User
 from backend.roles import Role
-from backend.services import audit, notify, registration
+from backend.services import audit, linking, notify, registration
 
 
 async def get_user(session: AsyncSession, user_id: int) -> User:
@@ -208,10 +208,32 @@ async def unlink(session: AsyncSession, settings: Settings, actor: User, target:
     link = await session.scalar(select(DoppiLink).where(DoppiLink.user_id == target.id, DoppiLink.unlinked_at.is_(None)))
     if link is None:
         raise AppError("not_linked", "This person has no UseMinute email linked", 409)
-    link.unlinked_at = clock.now()
-    link.unlinked_by_id = actor.id
-    link.keep_recordings = keep_recordings
+    await linking.release(session, link, actor.id, keep_recordings=keep_recordings)
     audit.record(session, actor.id, "link.removed", target_user_id=target.id, entity="link", entity_id=link.id,
                  email=link.email, keep_recordings=keep_recordings)
     await session.commit()
     return link.email
+
+
+async def decide_switch(session: AsyncSession, settings: Settings, actor: User, target: User, approve: bool) -> str:
+    """Answer a worker's request to log out of their UseMinute email. Approved: the email is unlinked with
+    its recordings kept, and the worker goes straight to entering a new email. Returns the outcome. Commits."""
+    require_admin(actor, settings)
+    _guard_target(actor, target, settings)
+    request = await linking.open_switch(session, target.id)
+    if request is None:
+        raise AppError("switch_not_found", "There is no request waiting", 409)
+    link = await linking.current_link(session, target.id)
+    if approve and link is not None:
+        await linking.release(session, link, actor.id, outcome="approved", carry_invite=True)
+        audit.record(session, actor.id, "link.removed", target_user_id=target.id, entity="link", entity_id=link.id,
+                     email=link.email, keep_recordings=True, switch_request=request.id)
+    else:
+        request.decided_at, request.decided_by_id = clock.now(), actor.id
+        request.outcome = "declined" if link is not None else "closed"
+    audit.record(session, actor.id, f"link.switch_{request.outcome}", target_user_id=target.id, entity="switch_request",
+                 entity_id=request.id, email=request.email)
+    if request.outcome in ("approved", "declined"):
+        notify.switch_decided(session, settings, target, request)
+    await session.commit()
+    return request.outcome

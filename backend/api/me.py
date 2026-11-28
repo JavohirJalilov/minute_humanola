@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from backend import jobs, roles
@@ -30,6 +30,10 @@ class EmailIn(BaseModel):
 
 class CodeIn(BaseModel):
     code: str = ""
+
+
+class SwitchIn(BaseModel):
+    reason: str = Field("", max_length=1000)
 
 
 @router.get("/me")
@@ -115,6 +119,25 @@ async def link_change_email(user: CurrentUser, session: SessionDep) -> dict:
 async def link_verify(body: CodeIn, user: CurrentUser, session: SessionDep, settings: SettingsDep, background: BackgroundTasks) -> dict:
     linked = await linking.verify(session, settings, user, body.code)
     background.add_task(jobs.after_link, settings, user.id, linked.link.email)
+    return await _state(session, user)
+
+
+@router.post("/link/leave")
+async def link_leave(user: CurrentUser, session: SessionDep, settings: SettingsDep) -> dict:
+    """Log out of a UseMinute email that is switched off; an active one needs a request (below)."""
+    await linking.leave(session, settings, user)
+    return await _state(session, user)
+
+
+@router.post("/link/switch-request")
+async def link_switch_request(body: SwitchIn, user: CurrentUser, session: SessionDep, settings: SettingsDep) -> dict:
+    await linking.request_switch(session, settings, user, body.reason)
+    return await _state(session, user)
+
+
+@router.post("/link/switch-request/cancel")
+async def link_switch_cancel(user: CurrentUser, session: SessionDep) -> dict:
+    await linking.cancel_switch(session, user)
     return await _state(session, user)
 
 

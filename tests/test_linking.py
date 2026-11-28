@@ -221,7 +221,9 @@ async def test_one_worker_links_one_email(client, mailbox, team):
     await add_code()
     r = await post(client, team.ali, "invite", code="87GSGM84")  # ali already has cam-01
     assert r.status_code == 409 and r.json()["detail"]["code"] == "already_linked"  # LNK-13
-    assert (await step(client, team.ali)) | {"linked_at": None} == {"step": "linked", "email": "cam-01@example.com", "linked_at": None}
+    assert (await step(client, team.ali)) | {"linked_at": None} == {
+        "step": "linked", "email": "cam-01@example.com", "linked_at": None, "account_active": True, "can_leave": False,
+        "switch_request": None, "switch_declined": None}
 
 
 async def test_a_code_deactivated_before_the_email_step_sends_the_worker_back(client, mailbox, team):

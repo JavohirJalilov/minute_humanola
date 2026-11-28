@@ -138,6 +138,28 @@ class DoppiLink(Base):
     )
 
 
+class EmailSwitchRequest(Base):
+    """A linked worker asks to log out of their UseMinute email and link another. An Admin approves (the
+    email is unlinked, recordings kept) or declines. While the account is switched off on UseMinute the
+    worker logs out without asking, so no request is needed then."""
+
+    __tablename__ = "email_switch_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    email: Mapped[str] = mapped_column(String(254))  # the email they want to leave
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(TZ)
+    decided_at: Mapped[datetime | None] = mapped_column(TZ)
+    decided_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # approved | declined | cancelled (by the worker) | closed (the email was unlinked some other way)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+
+    __table_args__ = (
+        Index("uq_email_switch_requests_open", "user_id", unique=True, sqlite_where=sql("decided_at IS NULL")),
+    )
+
+
 class VerificationAttempt(Base):
     """A one-time code emailed to prove ownership of a UseMinute email. Only its hash is stored (NFR-5)."""
 

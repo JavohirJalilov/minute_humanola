@@ -37,7 +37,7 @@ async def test_the_workers_list_has_everyone_with_what_needs_attention_first(cli
     assert ali["phone_masked"].startswith("+998 ••") and team.ali.phone not in str(ali)
     assert rows["Sam Staff"]["role"] == "staff" and rows["Ada Admin"]["role"] == "admin" and rows["Boss Super"]["role"] == "super_admin"
     assert not rows["Sam Staff"]["not_linked"]  # staff who don't record are not flagged
-    assert body["filters"] == {"not_linked": 1, "no_staff": 2, "owed": 1, "blocked": 0}
+    assert body["filters"] == {"switch": 0, "not_linked": 1, "no_staff": 2, "owed": 1, "blocked": 0}
 
 
 async def test_search_and_quick_filters(client, team):
@@ -79,7 +79,7 @@ async def test_the_profile(client, team):
     assert user["registered_at"] and body["email"] == CAM and body["staff"]["name"] == "Sam Staff"
     assert (body["summary"]["earned"], body["summary"]["paid"], body["summary"]["remaining"]) == (60_000, 10_000, 50_000)
     assert body["actions"] == {"make_staff": True, "remove_staff": False, "make_admin": False, "remove_admin": False,
-                               "assign_staff": True, "block": True, "edit": False, "unlink": True}
+                               "assign_staff": True, "block": True, "edit": False, "unlink": True, "decide_switch": False}
     boss_view = (await client.get(f"/api/users/{team.ali.id}", headers=auth(team.boss))).json()["actions"]
     assert boss_view["make_admin"] and boss_view["edit"]
     assert (await client.get("/api/users/424242", headers=auth(team.admin))).status_code == 404

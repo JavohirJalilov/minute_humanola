@@ -17,7 +17,7 @@ from backend.services import codes, doppi, overview, people, rates
 
 router = APIRouter(prefix="/api", tags=["users"])
 
-FILTERS = ("not_linked", "no_staff", "owed", "blocked")
+FILTERS = ("switch", "not_linked", "no_staff", "owed", "blocked")
 
 
 class RoleIn(BaseModel):
@@ -40,6 +40,10 @@ class EditIn(BaseModel):
 
 class UnlinkIn(BaseModel):
     keep_recordings: bool = True
+
+
+class DecisionIn(BaseModel):
+    approve: bool
 
 
 class CodeIn(BaseModel):
@@ -114,6 +118,13 @@ async def edit(user_id: int, body: EditIn, user: AdminUser, session: SessionDep,
 async def unlink(user_id: int, body: UnlinkIn, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
     email = await people.unlink(session, settings, user, await people.get_user(session, user_id), body.keep_recordings)
     return {"email": email}
+
+
+@router.post("/users/{user_id}/switch-request")
+async def decide_switch(user_id: int, body: DecisionIn, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
+    """Approve or decline a worker's request to log out of their UseMinute email."""
+    outcome = await people.decide_switch(session, settings, user, await people.get_user(session, user_id), body.approve)
+    return {"outcome": outcome}
 
 
 # ---- settings (section 10)

@@ -11,8 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import roles
 from backend.config import Settings
-from backend.models import ACCEPTED, AWAITING, FUNDING, PAYMENT, REC_PENDING, REC_REJECTED, DoppiLink, Phone, Recording, StaffAssignment, Transfer, User
-from backend.services import amounts, doppi, formats, people, transfers
+from backend.models import (
+    ACCEPTED, AWAITING, FUNDING, PAYMENT, REC_PENDING, REC_REJECTED, DoppiLink, EmailSwitchRequest, Phone, Recording,
+    StaffAssignment, Transfer, User,
+)
+from backend.services import amounts, doppi, formats, linking, people, transfers
 from backend.services.amounts import STATUSES, Money, Split
 
 LIST_LIMIT = 300
@@ -412,6 +415,7 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
     everyone = list(await session.scalars(select(User)))
     assigned = await _assignments(session)
     linked = await _linked_emails(session)
+    switching = set(await session.scalars(select(EmailSwitchRequest.user_id).where(EmailSwitchRequest.decided_at.is_(None))))
     staff_ids = {u.id for u in everyone if roles.is_staff(u, settings)}
     by_id = {u.id: u for u in everyone}
     counts = {"workers": len(everyone), "staff": len(staff_ids)}
@@ -441,13 +445,14 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
         return {"tab": "staff", "counts": counts, "total": len(rows), "rows": rows[offset : offset + limit], "synced_at": synced_at}
 
     money = await amounts.money_for(session, settings, [u.id for u in everyone])
-    rows, filters = [], {"not_linked": 0, "no_staff": 0, "owed": 0, "blocked": 0}
+    rows, filters = [], {"switch": 0, "not_linked": 0, "no_staff": 0, "owed": 0, "blocked": 0}
     for u in everyone:
         role = roles.role_of(u, settings)
         email = linked.get(u.id)
         staff = by_id.get(assigned.get(u.id))
         # Only people expected to record need a phone; only people with a phone (or workers) need a staff member
         flags = {
+            "switch": u.id in switching,
             "not_linked": email is None and role == roles.Role.WORKER,
             "no_staff": staff is None and (email is not None or role == roles.Role.WORKER),
             "owed": money[u.id].remaining > 0,
@@ -467,11 +472,12 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
             "phones": 1 if email else 0,
             "not_linked": flags["not_linked"],
             "no_staff": flags["no_staff"],
+            "switch": flags["switch"],
             "staff": person(staff),
             "remaining": money[u.id].remaining,
             "overpaid": money[u.id].overpaid,
         })
-    rows.sort(key=lambda r: (not (r["not_linked"] or r["no_staff"]), r["name"].lower()))
+    rows.sort(key=lambda r: (not r["switch"], not (r["not_linked"] or r["no_staff"]), r["name"].lower()))
     return {"tab": "workers", "counts": counts, "filters": filters, "total": len(rows),
             "rows": rows[offset : offset + limit], "synced_at": synced_at}
 
@@ -480,6 +486,7 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
     """A person's profile with the actions this viewer may take (USR-7, USR-8)."""
     role = roles.role_of(target, settings)
     link = await session.scalar(select(DoppiLink).where(DoppiLink.user_id == target.id, DoppiLink.unlinked_at.is_(None)))
+    switch = await linking.open_switch(session, target.id)
     money = (await amounts.money_for(session, settings, [target.id]))[target.id]
     staff = await staff_of(session, target.id)
     viewer_super = roles.is_super_admin(viewer, settings)
@@ -504,6 +511,8 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
         },
         "email": link.email if link else None,
         "linked_at": iso(link.verified_at) if link else None,
+        "account_active": await linking.account_active(session, link.email) if link else None,
+        "switch_request": linking.switch_out(switch),
         "staff": person(staff),
         "workers": int(workers or 0),
         "summary": money_out(money),
@@ -516,5 +525,6 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
             "block": open_to_viewer and other and role != roles.Role.SUPER_ADMIN,
             "edit": viewer_super,
             "unlink": open_to_viewer and link is not None,
+            "decide_switch": open_to_viewer and switch is not None,
         },
     }
