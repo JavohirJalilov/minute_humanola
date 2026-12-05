@@ -158,3 +158,42 @@ async def test_the_refresh_button_asks_the_camera_bot_now(client, team, report, 
     r = await client.post("/api/entity/refresh", headers=auth(team.bek))
     assert r.status_code == 502 and r.json()["detail"]["code"] == "entity_refresh_failed"
     assert (await client.post("/api/entity/refresh", headers=auth(team.ali))).json()["detail"]["code"] == "entity_not_linked"
+
+
+async def test_a_unique_id_login_lasts_an_hour(client, team, report):
+    report["777"] = {"first_day": TODAY.isoformat(), "days": [day(TODAY, "GP-01", phone=False, hours=1)]}
+    await login(client, team.bek, "777")
+    me = (await client.get("/api/me", headers=auth(team.bek))).json()
+    assert me["mode"] == "entity" and me["entity_expires_at"] and not me["entity_ended"]
+
+    clock.shift(entity.SESSION + timedelta(seconds=1))
+    me = (await client.get("/api/me", headers=auth(team.bek))).json()
+    assert (me["mode"], me["entity_id"], me["linked"], me["entity_ended"]) == (None, None, False, True)
+    assert (await client.get("/api/entity/progress", headers=auth(team.bek))).json()["detail"]["code"] == "entity_not_linked"
+    profile = (await client.get(f"/api/users/{team.bek.id}", headers=auth(team.admin))).json()
+    assert profile["entity_id"] is None
+
+    # the ID is free for anyone; the old login is closed as ended by time
+    assert (await login(client, team.cem, "777")).status_code == 200
+    async with db.ReadSession() as s:
+        rows = list(await s.scalars(select(EntityLink).order_by(EntityLink.id)))
+    assert rows[0].unlinked_at is not None and rows[0].unlinked_by_id is None
+    assert (await login(client, team.bek, "778")).json()["detail"]["code"] != "entity_linked"
+
+    # logging out by hand is not "ended"
+    await client.post("/api/entity/logout", headers=auth(team.cem))
+    assert (await client.get("/api/me", headers=auth(team.cem))).json()["entity_ended"] is False
+
+
+async def test_everyone_can_be_logged_out_at_once(client, team, report):
+    report["777"] = {"first_day": TODAY.isoformat(), "days": [day(TODAY, "GP-01", phone=False)]}
+    report["778"] = {"first_day": TODAY.isoformat(), "days": [day(TODAY, "GP-02", phone=False)]}
+    await login(client, team.bek, "777")
+    await login(client, team.cem, "778")
+    async with db.WriteSession() as s:
+        assert await entity.expire(s, everyone=True) == 2
+        await s.commit()
+    for u in (team.bek, team.cem):
+        me = (await client.get("/api/me", headers=auth(u))).json()
+        assert me["mode"] is None and me["entity_ended"]
+    assert (await login(client, team.bek, "777")).status_code == 200

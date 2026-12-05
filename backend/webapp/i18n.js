@@ -631,6 +631,8 @@
     ["Showing the latest {count} days. Choose a shorter period to see the others.", "Oxirgi {count} kun ko'rsatilmoqda. Qolganlarini ko'rish uchun qisqaroq davrni tanlang.", "Показаны последние {count} дн. Чтобы увидеть остальные, выберите период короче."],
     ["Update data", "Ma'lumotlarni yangilash", "Обновить данные"],
     ["Data updated", "Ma'lumotlar yangilandi", "Данные обновлены"],
+    ["Your session has ended. Log in again with your Unique ID.", "Seans tugadi. Unique ID bilan qayta kiring.", "Сеанс завершён. Войдите снова по Unique ID."],
+    ["For your security, a Unique ID login lasts one hour.", "Xavfsizlik uchun Unique ID bilan kirish bir soat amal qiladi.", "В целях безопасности вход по Unique ID действует один час."],
     ["We couldn't reach the camera records just now. Please try again in a minute.", "Hozir kamera yozuvlariga ulana olmadik. Bir daqiqadan so'ng qayta urinib ko'ring.", "Сейчас не удалось связаться с учётом камер. Попробуйте через минуту."],
     ["How do you record?", "Qanday yozib olasiz?", "Как вы записываете?"],
     ["Choose how you work, to see your recording hours.", "Yozib olgan soatlaringizni ko'rish uchun qanday ishlashingizni tanlang.", "Выберите, как вы работаете, чтобы видеть свои часы записи."],

@@ -57,6 +57,9 @@ async def me(user: CurrentUser, session: SessionDep, settings: SettingsDep) -> d
         # how the user logged in: "entity" (company worker, Unique ID), "individual" (own UseMinute email) or None
         "mode": "entity" if company else "individual" if linked else None,
         "entity_id": company.participant_id if company else None,
+        # a Unique ID login lasts an hour; when it has run out the app goes straight back to the ID form
+        "entity_expires_at": (company.linked_at + entity.SESSION).isoformat() if company else None,
+        "entity_ended": company is None and not linked and await entity.ended(session, user.id),
         "entity_login": entity.enabled(settings),
         # APP-2: Users is for Admins; the server refuses its data to everyone else as well
         "sections": ["progress"] + ([] if hours_only else ["payments"]) + (["users", "useminute"] if admin else []),

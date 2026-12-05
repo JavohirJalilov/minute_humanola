@@ -388,6 +388,7 @@
           <label class="field"><span>${esc(t("Unique ID"))}</span>
             <input class="input code" name="id" inputmode="numeric" pattern="[0-9 ]*" maxlength="14" autocomplete="off" placeholder="25177" required></label>
           <small class="muted">${esc(t("The number on your badge, under the QR code. Your supervisor knows it too."))}</small>
+          <small class="muted">${esc(t("For your security, a Unique ID login lasts one hour."))}</small>
           <button class="btn lg">${esc(t("Log in"))}</button></form>`
       : `<div class="card" style="gap:12px">
           <label class="field"><span>${esc(t("Phone number"))}</span>
@@ -403,6 +404,7 @@
     try {
       await App.post("/entity/login", { id: f.id.value });
       App.me = await App.get("/me");
+      App.watchSession();
       App.cache.mode = null;
       App.ent = { day: App.today, view: "day", showDays: false, cal: false, calMonth: null };
       App.haptic("success");
@@ -641,6 +643,7 @@
     });
     if (!ok) return;
     App.me = await App.get("/me");
+    App.watchSession();
     App.cache.mode = null;
     await App.render();
   };

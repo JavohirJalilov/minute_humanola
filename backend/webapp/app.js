@@ -148,6 +148,8 @@
     try { data = await r.json(); } catch (e) { data = null; }
     if (!r.ok) {
       const detail = data && typeof data.detail === "object" && data.detail ? data.detail : { message: "Something went wrong. Please try again." };
+      // a Unique ID login ran out while the app was open
+      if (detail.code === "entity_not_linked" && App.me && App.me.mode === "entity") setTimeout(App.sessionEnded);
       throw new ApiError(r.status, detail);
     }
     return data;
@@ -159,6 +161,36 @@
     return App.api("GET", s ? `${path}?${s}` : path);
   };
   App.post = (path, body) => App.api("POST", path, body === undefined ? {} : body);
+
+  // A Unique ID login lasts an hour (backend entity.SESSION). When it runs out, back to the ID form.
+  App.watchSession = function () {
+    clearTimeout(App._sessionTimer);
+    const end = App.me && App.me.mode === "entity" ? Date.parse(App.me.entity_expires_at || "") : NaN;
+    if (!isNaN(end)) App._sessionTimer = setTimeout(App.sessionEnded, Math.max(0, end - Date.now()) + 1000);
+  };
+  App.sessionEnded = async function () {
+    if (App._ending) return;
+    App._ending = true;
+    try {
+      App.me = await App.get("/me");
+      if (App.me.mode === "entity") return App.watchSession(); // the phone's clock ran ahead
+      clearTimeout(App._sessionTimer);
+      App.cache.mode = "entity";
+      const sheet = document.querySelector("#sheet-root [data-close]");
+      if (sheet) sheet.click(); // an open sheet belongs to the ended login
+      App.toast(t("Your session has ended. Log in again with your Unique ID."));
+      await App.render();
+    } catch (e) {
+      /* offline: the next request tries again */
+    } finally {
+      App._ending = false;
+    }
+  };
+  // a phone may sleep through the timer
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !App.me || App.me.mode !== "entity") return;
+    if (Date.now() >= Date.parse(App.me.entity_expires_at || "")) App.sessionEnded();
+  });
 
   /** The text of a refusal, in the user's language */
   App.errorText = (e) => (e instanceof ApiError ? t(e.message, e.params) : t("Something went wrong. Please try again."));
@@ -665,6 +697,8 @@
     App.setLang(App.me.user.language);
     App.tz = App.me.timezone || App.tz;
     App.today = App.me.today;
+    if (App.me.entity_ended) App.cache.mode = "entity"; // their hour ran out: straight to the ID form
+    App.watchSession();
     window.addEventListener("hashchange", () => App.render());
     await App.render();
   };

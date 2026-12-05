@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 import httpx
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import clock, db
@@ -28,6 +28,8 @@ from backend.services.amounts import STATUSES, Split
 log = logging.getLogger(__name__)
 
 FRESH = timedelta(minutes=10)
+# A login with a Unique ID lasts this long; then the worker logs in again
+SESSION = timedelta(hours=1)
 # A tap on the refresh button asks again unless the copy is newer than this
 TAP_GAP = timedelta(seconds=15)
 ID_LENGTH = (1, 12)
@@ -50,8 +52,35 @@ def enabled(settings: Settings) -> bool:
     return bool(settings.report_url and settings.report_api_key)
 
 
+def live():
+    """A login that is still on: not logged out and less than SESSION old. Older rows stay open in the
+    table until a write closes them (expire), so every read asks this, never `unlinked_at IS NULL` alone."""
+    return and_(EntityLink.unlinked_at.is_(None), EntityLink.linked_at > clock.now() - SESSION)
+
+
 async def current(session: AsyncSession, user_id: int) -> EntityLink | None:
-    return await session.scalar(select(EntityLink).where(EntityLink.user_id == user_id, EntityLink.unlinked_at.is_(None)))
+    return await session.scalar(select(EntityLink).where(EntityLink.user_id == user_id, live()))
+
+
+async def expire(session: AsyncSession, *, everyone: bool = False) -> int:
+    """Close the logins older than SESSION (all open ones with `everyone`), as ended by time: no one logged
+    them out. Returns how many."""
+    now = clock.now()
+    q = select(EntityLink).where(EntityLink.unlinked_at.is_(None))
+    if not everyone:
+        q = q.where(EntityLink.linked_at <= now - SESSION)
+    rows = list(await session.scalars(q))
+    for link in rows:
+        link.unlinked_at = now if everyone else min(now, link.linked_at + SESSION)
+        audit.record(session, None, "entity.expired", target_user_id=link.user_id, entity="entity_link",
+                     entity_id=link.id, participant_id=link.participant_id)
+    return len(rows)
+
+
+async def ended(session: AsyncSession, user_id: int) -> bool:
+    """The user's last Unique ID login ran out (rather than them or an admin logging out)."""
+    last = await session.scalar(select(EntityLink).where(EntityLink.user_id == user_id).order_by(EntityLink.id.desc()).limit(1))
+    return last is not None and (last.unlinked_at is None or last.unlinked_by_id is None) and not await current(session, user_id)
 
 
 async def fetch(settings: Settings, pid: str) -> dict | None:
@@ -132,11 +161,12 @@ async def check_login(session: AsyncSession, settings: Settings, user: User, raw
     if not enabled(settings):
         raise AppError("entity_off", "Company login isn't set up yet. Please contact an administrator.", 409)
     pid = clean_id(raw)
+    await expire(session)
     if await current(session, user.id):
         raise AppError("entity_linked", "You are already logged in with a Unique ID", 409)
     if await session.scalar(select(DoppiLink.id).where(DoppiLink.user_id == user.id, DoppiLink.unlinked_at.is_(None))):
         raise AppError("email_linked", "You are logged in with a UseMinute email. Log out of it first.", 409)
-    taken = await session.scalar(select(EntityLink.user_id).where(EntityLink.participant_id == pid, EntityLink.unlinked_at.is_(None)))
+    taken = await session.scalar(select(EntityLink.user_id).where(EntityLink.participant_id == pid, live()))
     if taken is not None:
         raise AppError("entity_taken", "This Unique ID is already used by another account. Please contact an administrator.", 409)
     return pid
@@ -340,7 +370,7 @@ async def recordings(session: AsyncSession, user: User, day: date) -> dict:
 
 async def ids_of(session: AsyncSession, user_ids) -> dict[int, str]:
     """user id → current Unique ID."""
-    q = select(EntityLink.user_id, EntityLink.participant_id).where(EntityLink.unlinked_at.is_(None))
+    q = select(EntityLink.user_id, EntityLink.participant_id).where(live())
     if user_ids is not None:
         q = q.where(EntityLink.user_id.in_(list(user_ids)))
     return dict((await session.execute(q)).all())
