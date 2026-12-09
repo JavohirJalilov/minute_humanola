@@ -347,11 +347,20 @@ async def _linked_emails(session: AsyncSession) -> dict[int, str]:
 async def admin_staff(session: AsyncSession, settings: Settings) -> dict:
     """Company totals, every staff member sorted by need, and workers nobody can pay (PAYA-1..3, PAYA-7)."""
     staff = list(await session.scalars(select(User).where(roles.staff_condition(settings))))
+    current = {s.id for s in staff}
     assigned = await _assignments(session)
     linked = await _linked_emails(session)
     unassigned_ids = [uid for uid in linked if uid not in assigned]
     money = await amounts.money_for(session, settings, set(assigned) | set(unassigned_ids))
-    cash = await amounts.cash_for(session, [s.id for s in staff])
+    # Someone who is no longer Staff but still holds the company's cash, or has funding or a payment waiting
+    # for an answer, stays in the list (marked `former`) until that is settled: the money must not drop
+    # out of the totals with the role
+    funded = set(await session.scalars(
+        select(Transfer.receiver_id).where(Transfer.kind == FUNDING, Transfer.state.in_((ACCEPTED, AWAITING))).distinct()))
+    cash = await amounts.cash_for(session, current | funded)
+    unsettled = [uid for uid in funded - current
+                 if cash[uid].on_hand or cash[uid].funding_awaiting or cash[uid].payments_awaiting]
+    staff += list((await users_by_id(session, unsettled)).values())
     workers_of: dict[int, list[int]] = {}
     for worker_id, staff_id in assigned.items():
         workers_of.setdefault(staff_id, []).append(worker_id)
@@ -365,6 +374,7 @@ async def admin_staff(session: AsyncSession, settings: Settings) -> dict:
             "id": s.id,
             "name": s.full_name,
             "role": roles.role_of(s, settings),
+            "former": s.id not in current,
             "blocked": s.is_blocked,
             "workers": len(mine),
             "phones": sum(m.phones for m in mine),
@@ -380,7 +390,7 @@ async def admin_staff(session: AsyncSession, settings: Settings) -> dict:
     return {
         "synced_at": iso(await doppi.last_updated(session)),
         "totals": {
-            "staff": len(rows),
+            "staff": len(current),
             "workers": sum(r["workers"] for r in rows),
             "phones": sum(r["phones"] for r in rows),
             "to_be_paid": sum(r["to_be_paid"] for r in rows),

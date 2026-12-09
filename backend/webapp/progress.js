@@ -679,7 +679,7 @@
     const rows = App.cache.dayRows[day];
     if (!rows) return `<div class="loading" aria-busy="true"></div>`;
     if (!rows.length) return App.empty(t("No recordings in this period."));
-    return `<div class="list">${rows.map(recordingRow).join("")}</div>`;
+    return `<div class="list">${rows.map((r) => recordingRow(r)).join("")}</div>`;
   }
 
   /** UseMinute's reasons ("Title: description", one per line) in the app's language: the title, a plain

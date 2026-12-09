@@ -179,6 +179,17 @@ class EntityLink(Base):
     )
 
 
+class EntityAttempt(Base):
+    """The wrong Unique IDs a user typed in a row. After too many the login form is locked for a while
+    (backend/services/entity.py), so IDs can't be guessed one after another."""
+
+    __tablename__ = "entity_attempts"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    wrong: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(TZ)
+
+
 class EntityDay(Base):
     """A day a Unique ID wore a camera, copied from the camera bot (backend/services/entity.py). Every
     refresh replaces all rows of the ID. Phones list the UseMinute emails they recorded under in that time

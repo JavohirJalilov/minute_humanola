@@ -189,7 +189,7 @@
       f.querySelector("[data-scope-hint]").textContent = t(HINTS[scope]);
     };
     f.end.addEventListener("change", sync);
-    f.amount.addEventListener("input", () => { const d = f.amount.value.replace(/\D/g, ""); f.amount.value = d ? App.num(Number(d)) : ""; });
+    App.groupDigits(f.amount);
     if (!fixed) {
       // who it is for: one tap, and the next step opens straight away
       f.querySelectorAll("[data-scope]").forEach((b) => b.addEventListener("click", () => {

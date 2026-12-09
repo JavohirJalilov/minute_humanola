@@ -146,6 +146,25 @@ async def test_a_double_tap_creates_one_payment(client, funded):
     assert third.json()["id"] != first.json()["id"]
 
 
+async def test_a_form_sent_again_with_other_values_is_not_answered_as_sent(client, funded):
+    """The first try went through though its answer never reached the phone. Sending the corrected form
+    must not say "sent": the transfer that exists still has the first amount."""
+    first = await send(client, funded.staff, funded.ali, 50_000, client_key="form-1")
+    assert first.status_code == 200
+    for change in ({"amount": 5_000}, {"amount": 50_000, "paid_on": "2026-11-01"}):
+        again = await client.post("/api/payments", json={"worker_id": funded.ali.id, "client_key": "form-1", **change},
+                                  headers=auth(funded.staff))
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "already_sent"
+        assert again.json()["detail"]["params"]["amount"] == 50_000  # what was really sent
+    async with db.ReadSession() as s:
+        assert [t.amount for t in await s.scalars(select(Transfer).where(Transfer.kind == PAYMENT))] == [50_000]
+
+    assert (await give(client, funded.admin, funded.staff2, 100_000, client_key="fund-1")).status_code == 200
+    assert (await give(client, funded.admin, funded.staff2, 100_000, client_key="fund-1")).json()["created"] is False
+    again = await give(client, funded.admin, funded.staff2, 1_000_000, client_key="fund-1")
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "already_sent"
+
+
 async def test_only_their_own_workers_can_be_paid(client, funded, team):
     r = await send(client, team.staff, team.bek, 10_000, confirm_advance=True)  # bek has no staff member
     assert r.status_code == 403 and r.json()["detail"]["code"] == "not_your_worker"  # USR-10
@@ -420,3 +439,30 @@ async def test_the_statement_shows_cash_after_each_line_that_counts(client, team
     assert lines == [(f2, True, DECLINED, None), (p2, False, AWAITING, None), (p1, False, ACCEPTED, 380_000), (f1, True, ACCEPTED, 500_000)]
     assert body["position"] == {"received": 500_000, "paid_out": 120_000, "cash_on_hand": 380_000, "funding_awaiting": 0,
                                 "payments_awaiting": 50_000, "available": 330_000}  # PAYS-11
+
+
+async def test_the_statement_file_keeps_notes_and_reasons_as_plain_text(client, funded, settings):
+    """A note that starts with "=" is not a formula for Excel to run, and a stray control character must
+    not stop the file from being made."""
+    import io
+
+    from openpyxl import load_workbook
+
+    from backend.services import export
+    from tests.conftest import add_transfer
+
+    r = await send(client, funded.staff, funded.ali, 50_000, note='=HYPERLINK("http://example.com","Receipt")')
+    assert r.status_code == 200, r.text
+    assert (await act(client, funded.ali, r.json()["id"], "decline", reason="no\u0001pe\nat all")).status_code == 200
+    assert (await state_of(r.json()["id"])).reason == "nope at all"  # control characters are dropped when it is saved
+    # rows saved before that rule may still carry them
+    await add_transfer(PAYMENT, funded.staff, funded.ali, 10_000, DECLINED, note="+998 old\u0002note", reason="=1+1")
+
+    async with db.ReadSession() as s:
+        sheet = load_workbook(io.BytesIO(await export.statement(s, settings, funded.staff, "en"))).active
+    header = [c.value for c in sheet[1]]
+    note, reason = header.index("Note"), header.index("Reason")
+    rows = [(row[note].value, row[reason].value, row[note].data_type, row[reason].data_type) for row in sheet.iter_rows(min_row=2)]
+    assert ('=HYPERLINK("http://example.com","Receipt")', "nope at all", "s", "s") in rows
+    assert ("+998 oldnote", "=1+1", "s", "s") in rows
+    assert not [c for row in sheet.iter_rows() for c in row if c.data_type == "f"]

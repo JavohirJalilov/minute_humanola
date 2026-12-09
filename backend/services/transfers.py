@@ -10,6 +10,7 @@ it was already answered (PAY-5), and a double tap on Send makes one transfer (PA
 The bot messages that announce a change are queued in the same transaction.
 """
 
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
@@ -40,13 +41,30 @@ def check_paid_on(paid_on: date, settings: Settings) -> date:
 
 
 def clean_text(value: str | None) -> str:
-    return " ".join((value or "").split())[:TEXT_MAX]
+    """A note or a reason on one line, without control characters (they show nowhere and break the Excel export)."""
+    text = " ".join((value or "").split())  # line breaks and tabs become spaces first
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cc")
+    return " ".join(text.split())[:TEXT_MAX]
 
 
 async def _by_client_key(session: AsyncSession, sender_id: int, client_key: str | None) -> Transfer | None:
     if not client_key:
         return None
     return await session.scalar(select(Transfer).where(Transfer.sender_id == sender_id, Transfer.client_key == client_key))
+
+
+def _sent_before(existing: Transfer, receiver_id: int, amount: int, paid_on: date) -> Transfer:
+    """The same form sent twice gives the transfer it already made (PAYS-10). Sent again with another
+    amount, date or person it is refused: the first try went through, and answering "sent" to the
+    corrected one would leave the sender believing the wrong thing."""
+    if (existing.receiver_id, existing.amount, existing.paid_on) != (receiver_id, amount, paid_on):
+        raise AppError(
+            "already_sent",
+            "This was already sent: {amount} so'm. Close the form to see it, and cancel it there if it is wrong.",
+            409,
+            amount=existing.amount,
+        )
+    return existing
 
 
 async def current_staff_id(session: AsyncSession, worker_id: int) -> int | None:
@@ -75,7 +93,7 @@ async def send_payment(
     check_paid_on(paid_on, settings)
     existing = await _by_client_key(session, sender.id, client_key)
     if existing is not None:
-        return existing, False
+        return _sent_before(existing, worker_id, amount, paid_on), False
 
     worker = await session.get(User, worker_id)
     if worker is None:
@@ -138,7 +156,7 @@ async def give_funding(
     check_paid_on(paid_on, settings)
     existing = await _by_client_key(session, sender.id, client_key)
     if existing is not None:
-        return existing, False
+        return _sent_before(existing, staff_id, amount, paid_on), False
 
     staff = await session.get(User, staff_id)
     if staff is None:

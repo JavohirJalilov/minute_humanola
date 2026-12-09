@@ -10,6 +10,7 @@ recorded inside that window; other cameras bring the platform's counted hours, s
 """
 
 import logging
+import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -21,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend import clock, db
 from backend.config import Settings
 from backend.errors import AppError
-from backend.models import REC_REJECTED, DoppiLink, EntityDay, EntityLink, EntitySync, LinkProgress, Recording, User
+from backend.models import REC_REJECTED, DoppiLink, EntityAttempt, EntityDay, EntityLink, EntitySync, LinkProgress, Recording, User
 from backend.services import amounts, audit
 from backend.services.amounts import STATUSES, Split
 
@@ -33,6 +34,10 @@ SESSION = timedelta(hours=1)
 # A tap on the refresh button asks again unless the copy is newer than this
 TAP_GAP = timedelta(seconds=15)
 ID_LENGTH = (1, 12)
+# An ID is a short number, so it must not be guessable by trying one after another: this many wrong IDs
+# in a row lock the user's login form for a while (as wrong invite codes do, LNK-2)
+MAX_WRONG_IDS = 5
+ID_LOCK = timedelta(minutes=15)
 MS_PER_HOUR = 3_600_000
 
 
@@ -172,10 +177,46 @@ async def check_login(session: AsyncSession, settings: Settings, user: User, raw
     return pid
 
 
+def _locked(until: datetime, now: datetime) -> AppError:
+    minutes = max(math.ceil((until - now).total_seconds() / 60), 1)
+    return AppError("entity_locked", "Too many wrong IDs. Try again in {minutes} min.", 429, minutes=minutes, locked_until=until.isoformat())
+
+
+async def _must_not_be_locked(session: AsyncSession, user: User) -> None:
+    attempt = await session.get(EntityAttempt, user.id)
+    now = clock.now()
+    if attempt is not None and attempt.locked_until and attempt.locked_until > now:
+        raise _locked(attempt.locked_until, now)
+
+
+async def _wrong_id(session: AsyncSession, user: User) -> None:
+    """Count an ID nobody has, or one that is somebody else's right now. The fifth in a row locks the form
+    (and is answered with that instead). Commits."""
+    attempt = await session.get(EntityAttempt, user.id)
+    if attempt is None:
+        attempt = EntityAttempt(user_id=user.id, wrong=0)
+        session.add(attempt)
+    attempt.wrong += 1
+    if attempt.wrong < MAX_WRONG_IDS:
+        await session.commit()
+        return
+    now = clock.now()
+    attempt.wrong, attempt.locked_until = 0, now + ID_LOCK
+    audit.record(session, user.id, "entity.locked", target_user_id=user.id, entity="user", entity_id=user.id)
+    await session.commit()
+    raise _locked(attempt.locked_until, now)
+
+
 async def login(session: AsyncSession, settings: Settings, user: User, raw: str | None) -> EntityLink:
     """Log in with a Unique ID. The camera bot must know it: an ID that never wore a camera is most likely
     a typo. Nothing waits on the database while the camera bot answers."""
-    pid = await check_login(session, settings, user, raw)
+    await _must_not_be_locked(session, user)
+    try:
+        pid = await check_login(session, settings, user, raw)
+    except AppError as e:
+        if e.code == "entity_taken":
+            await _wrong_id(session, user)
+        raise
     await session.commit()
     try:
         data = await fetch(settings, pid)
@@ -183,10 +224,12 @@ async def login(session: AsyncSession, settings: Settings, user: User, raw: str 
         log.warning("Company login %s: %s", pid, e)
         raise AppError("entity_unavailable", "We couldn't check this ID right now. Please try again in a minute.", 502)
     if data is None:
+        await _wrong_id(session, user)
         raise AppError("entity_unknown", "We couldn't find this ID. Check the number on your badge, or ask your supervisor.", 404)
     pid = await check_login(session, settings, user, pid)  # again, in the write transaction
     link = EntityLink(user_id=user.id, participant_id=pid, linked_at=clock.now())
     session.add(link)
+    await session.execute(delete(EntityAttempt).where(EntityAttempt.user_id == user.id))
     await session.execute(delete(LinkProgress).where(LinkProgress.user_id == user.id))
     await store(session, pid, data)
     audit.record(session, user.id, "entity.login", target_user_id=user.id, entity="entity_link", participant_id=pid)

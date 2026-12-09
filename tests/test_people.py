@@ -138,6 +138,27 @@ async def test_removing_staff_is_refused_while_they_have_workers(client, team):
     assert "2 workers were moved to you" in summary and "Ali Worker" in summary and "Bek Worker" in summary
 
 
+async def test_a_removed_staff_member_who_still_holds_cash_stays_in_the_admin_totals(client, team):
+    """The company's money must not drop out of the Admins' totals together with the role."""
+    held = await fund(team.admin, team.staff2, 700_000)
+    waiting = await fund(team.admin, team.staff2, 300_000, "awaiting")
+    r = await client.post(f"/api/users/{team.staff2.id}/role", json={"role": "worker"}, headers=auth(team.admin))
+    assert r.status_code == 200
+
+    d = (await client.get("/api/admin/staff", headers=auth(team.admin))).json()
+    row = next(s for s in d["staff"] if s["id"] == team.staff2.id)
+    assert (row["former"], row["role"], row["cash_on_hand"], row["funding_awaiting"]) == (True, "worker", 700_000, 300_000)
+    assert d["totals"]["staff_cash"] == 700_000
+    assert d["totals"]["staff"] == 4 and not any(s["former"] for s in d["staff"] if s["id"] != team.staff2.id)
+
+    # settled: the funding is voided and the one still waiting is cancelled, so they leave the list
+    r = await client.post(f"/api/transfers/{held.id}/void", json={"reason": "returned the cash"}, headers=auth(team.boss))
+    assert r.status_code == 200, r.text
+    assert (await client.post(f"/api/transfers/{waiting.id}/cancel", json={}, headers=auth(team.admin))).status_code == 200
+    d = (await client.get("/api/admin/staff", headers=auth(team.admin))).json()
+    assert team.staff2.id not in [s["id"] for s in d["staff"]] and d["totals"]["staff_cash"] == 0
+
+
 async def test_assigning_and_changing_the_responsible_staff_member(client, team):
     r = await client.post(f"/api/users/{team.bek.id}/staff", json={"staff_id": team.staff.id}, headers=auth(team.admin))
     assert r.status_code == 200 and await current_staff(team.bek) == team.staff.id

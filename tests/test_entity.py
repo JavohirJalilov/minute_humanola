@@ -102,6 +102,32 @@ async def test_wrong_unknown_and_taken_ids(client, team, report):
     assert r.json()["detail"]["code"] == "entity_linked"
 
 
+async def test_five_wrong_ids_lock_the_form_for_a_while(client, team, report):
+    """IDs are short numbers: nobody may try them one after another until one works."""
+    for pid in ("777", "778"):
+        report[pid] = {"first_day": TODAY.isoformat(), "days": [day(TODAY, "GP-01", phone=False)]}
+    assert (await login(client, team.cem, "777")).status_code == 200
+    for pid in ("990", "991", "777", "992"):  # unknown IDs, and one that is somebody else's
+        assert (await login(client, team.bek, pid)).json()["detail"]["code"] in ("entity_unknown", "entity_taken")
+    assert (await login(client, team.bek, "12a")).json()["detail"]["code"] == "entity_id_invalid"  # a typo doesn't count
+    r = await login(client, team.bek, "993")
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "entity_locked"
+    assert r.json()["detail"]["params"]["minutes"] == 15
+
+    asked = len(report["calls"])
+    r = await login(client, team.bek, "778")  # locked: even a right ID waits, and the camera bot isn't asked
+    assert r.status_code == 429 and len(report["calls"]) == asked
+    assert (await login(client, team.ali, "778")).json()["detail"]["code"] == "email_linked"  # others are not locked
+
+    clock.shift(entity.ID_LOCK + timedelta(seconds=1))
+    assert (await login(client, team.bek, "778")).status_code == 200
+    # a right ID starts the count again
+    await client.post("/api/entity/logout", headers=auth(team.bek))
+    for pid in ("990", "991", "992", "993"):
+        assert (await login(client, team.bek, pid)).json()["detail"]["code"] == "entity_unknown"
+    assert (await login(client, team.bek, "778")).status_code == 200
+
+
 async def test_log_out_and_an_admin_frees_an_id(client, team, report):
     report["777"] = {"first_day": TODAY.isoformat(), "days": [day(TODAY, "GP-01", phone=False)]}
     await login(client, team.bek, "777")

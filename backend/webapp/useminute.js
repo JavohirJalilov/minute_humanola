@@ -16,7 +16,7 @@
       <button class="btn lg" data-act="sync-now" ${!s.configured || s.running ? "disabled" : ""}>${App.icon("useminute", "sm")}${esc(t(s.running ? "Syncing…" : "Sync"))}</button>
       <span class="sub" style="white-space:normal">${esc(s.last_success_at ? t("Last synced {time}", { time: App.moment(s.last_success_at) }) : t("Never synced"))}${s.schedule.length ? " · " + esc(t("every day at {times}", { times: s.schedule.join(", ") })) : ""}</span>
     </section>
-    ${s.error ? `<div class="info warn">${App.icon("info", "sm")}<p>${esc(t("Last sync failed: {error}", { error: App.errorText({ message: s.error }) }))}</p></div>` : ""}
+    ${s.error ? `<div class="info warn">${App.icon("info", "sm")}<p>${esc(t("Last sync failed: {error}", { error: t(s.error) }))}</p></div>` : ""}
     ${s.configured ? "" : App.info(t("The UseMinute login lives in the server configuration, not here."), true)}`;
   }
 

@@ -85,6 +85,17 @@
     return d.toISOString().slice(0, 10);
   };
   App.uuid = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  /** Group the digits of an amount while it is typed: 1500000 → 1 500 000. Anything that isn't a digit or
+      a space (a decimal point, a comma, a minus) stays as typed, so the form refuses it instead of
+      quietly reading 1500.50 as 150 050. */
+  App.groupDigits = function (input) {
+    input.addEventListener("input", () => {
+      if (/[^\d\s]/.test(input.value)) return;
+      const digits = input.value.replace(/\D/g, "").replace(/^0+/, "");
+      if (digits.length > 12) return; // far too long for an amount: left as typed, and refused
+      input.value = digits ? App.num(Number(digits)) : "";
+    });
+  };
 
   // ---- icons (stroke icons drawn inline)
 
@@ -121,6 +132,7 @@
     }
   }
   App.ApiError = ApiError;
+  const REQUEST_TIMEOUT = 45000; // ms
 
   function debugUser() {
     // Developer machine only: the backend accepts this header only with DEBUG_AUTH on a localhost address
@@ -138,14 +150,19 @@
     if (inTelegram) headers.Authorization = "tma " + tg.initData;
     else if (debugUser()) headers["X-Debug-User-Id"] = debugUser();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    let r;
+    // A request that hangs is given up on, so a form never waits forever. Sending it again is safe:
+    // payments and fundings carry a client_key, and the server makes one transfer of it
+    const abort = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = abort ? setTimeout(() => abort.abort(), REQUEST_TIMEOUT) : 0;
+    let r, data = null;
     try {
-      r = await fetch("/api" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      r = await fetch("/api" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: abort ? abort.signal : undefined });
+      try { data = await r.json(); } catch (e) { if (abort && abort.signal.aborted) throw e; data = null; }
     } catch (e) {
       throw new ApiError(0, { code: "network", message: "Could not reach the server. Check the connection and try again." });
+    } finally {
+      clearTimeout(timer);
     }
-    let data = null;
-    try { data = await r.json(); } catch (e) { data = null; }
     if (!r.ok) {
       const detail = data && typeof data.detail === "object" && data.detail ? data.detail : { message: "Something went wrong. Please try again." };
       // a Unique ID login ran out while the app was open
@@ -192,8 +209,36 @@
     if (Date.now() >= Date.parse(App.me.entity_expires_at || "")) App.sessionEnded();
   });
 
+  // "Today" comes from the server (the company's calendar, not the phone's). An app left open past
+  // midnight asks for it again: the phone's clock only says when to ask, the server says what day it is.
+  App.checkDay = async function () {
+    if (!App.me || !App.today || App._dayBusy || Date.now() - (App._dayAsked || 0) < 60000) return;
+    const p = parts(Date.now());
+    if (`${p.year}-${p.month}-${p.day}` === App.today) return;
+    App._dayBusy = true;
+    App._dayAsked = Date.now();
+    try {
+      const before = App.today, today = (await App.get("/me")).today;
+      if (today && today !== before) {
+        App.today = App.me.today = today;
+        if (App.ent && App.ent.day === before) App.ent.day = today; // a company worker looking at "today"
+        if (!document.querySelector("#sheet-root form")) await App.refresh(); // an open form is left alone
+      }
+    } catch (e) {
+      /* offline: the next check asks again */
+    } finally {
+      App._dayBusy = false;
+    }
+  };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") App.checkDay(); });
+
   /** The text of a refusal, in the user's language */
-  App.errorText = (e) => (e instanceof ApiError ? t(e.message, e.params) : t("Something went wrong. Please try again."));
+  App.errorText = function (e) {
+    if (!(e instanceof ApiError)) return t("Something went wrong. Please try again.");
+    const params = { ...(e.params || {}) };
+    for (const k of ["amount", "available"]) if (typeof params[k] === "number") params[k] = App.num(params[k]); // 350000 → 350 000
+    return t(e.message, params);
+  };
 
   // ---- small UI pieces
 
@@ -292,26 +337,31 @@
         <div class="btns"><button type="button" class="btn ghost" data-close>${esc(submit === false ? t("Close") : cancel)}</button>
         ${submit === false ? "" : `<button type="submit" class="btn${danger ? " danger" : ""}">${esc(submit || t("Save"))}</button>`}</div></form></div>`;
       const bg = root.firstElementChild, form = bg.firstElementChild, err = form.querySelector("[data-error]");
-      const close = (value) => { root.innerHTML = ""; document.removeEventListener("keydown", onKey); resolve(value); };
+      const closer = form.querySelector("[data-close]");
+      // While the form is on its way to the server the sheet stays open: closed too early, nobody would
+      // see whether it went through, and the same payment could be sent a second time
+      let busy = false;
+      const close = (value) => { if (busy) return; root.innerHTML = ""; document.removeEventListener("keydown", onKey); resolve(value); };
       const onKey = (e) => { if (e.key === "Escape") close(null); };
       document.addEventListener("keydown", onKey);
       bg.addEventListener("click", (e) => { if (e.target === bg) close(null); });
-      form.querySelector("[data-close]").addEventListener("click", () => close(null));
+      closer.addEventListener("click", () => close(null));
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         const button = form.querySelector('[type="submit"]');
-        if (!button) return;
-        button.disabled = true;
+        if (!button || busy) return;
+        busy = button.disabled = closer.disabled = true;
         err.classList.add("hidden");
         try {
           const result = onSubmit ? await onSubmit(form) : true;
+          busy = false;
           if (result !== false) close(result === undefined ? true : result);
         } catch (ex) {
           err.textContent = App.errorText(ex);
           err.classList.remove("hidden");
           App.haptic("error");
         } finally {
-          button.disabled = false;
+          busy = button.disabled = closer.disabled = false;
         }
       });
       if (mount) mount(form);
@@ -699,6 +749,7 @@
     App.today = App.me.today;
     if (App.me.entity_ended) App.cache.mode = "entity"; // their hour ran out: straight to the ID form
     App.watchSession();
+    setInterval(App.checkDay, 5 * 60 * 1000);
     window.addEventListener("hashchange", () => App.render());
     await App.render();
   };

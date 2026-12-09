@@ -157,17 +157,13 @@
     App.readDate(f, "paid_on", t("Date paid"));
     return n;
   }
-  function groupDigits(form) {
-    form.amount.addEventListener("input", () => {
-      const digits = form.amount.value.replace(/\D/g, "").replace(/^0+/, "");
-      form.amount.value = digits ? App.num(Number(digits)) : "";
-    });
-  }
+  const groupDigits = (form) => App.groupDigits(form.amount);
 
   App.actions.pay = async (el) => {
     const payable = Number(el.dataset.payable) || 0;
     const key = App.uuid(); // the same key for every retry: a double tap makes one payment (PAYS-10)
     const available = App.cache.available;
+    let tried = false;
     const ok = await App.sheet({
       title: t("Pay {name}", { name: el.dataset.name }),
       body: amountField(payable, t("Owed and not yet sent: {amount}", { amount: App.money(payable) }))
@@ -177,14 +173,17 @@
       submit: t("Send payment"),
       mount: groupDigits,
       onSubmit: async (f) => {
-        const body = { worker_id: Number(el.dataset.id), amount: readAmount(f), paid_on: f.paid_on.value, note: f.note.value,
-          client_key: key, confirm_advance: f.dataset.advance === "1" };
+        const amount = readAmount(f);
+        // the advance was confirmed for one amount: a changed amount is asked about again
+        const body = { worker_id: Number(el.dataset.id), amount, paid_on: f.paid_on.value, note: f.note.value,
+          client_key: key, confirm_advance: f.dataset.advance === String(amount) };
+        tried = true;
         try {
           return await App.post("/payments", body);
         } catch (e) {
           if (e.code !== "advance_confirmation") throw e;
           // PAYS-8: more than owed is allowed as an advance, after a second confirmation
-          f.dataset.advance = "1";
+          f.dataset.advance = String(amount);
           const box = f.querySelector("[data-advance]");
           box.className = "info warn";
           box.innerHTML = `${App.icon("info", "sm")}<p>${esc(t("This is more than the worker is owed (owed and not yet sent: {amount}). Send it as an advance?", { amount: App.money(e.params.payable) }))}</p>`;
@@ -194,7 +193,8 @@
         }
       },
     });
-    if (ok) { App.toast(t("Sent. It counts once the worker accepts it.")); App.haptic("success"); await App.refresh(); }
+    if (ok) { App.toast(t("Sent. It counts once the worker accepts it.")); App.haptic("success"); }
+    if (ok || tried) await App.refresh(); // a try that failed on the way back may have gone through: show what is there
   };
 
   // ---- one worker (PAYS-2)
@@ -253,12 +253,12 @@
         <div style="display:flex;gap:12px;align-items:center;min-width:0"><div class="avatar" aria-hidden="true">${esc(App.initials(s.name))}</div>
           <div style="display:flex;flex-direction:column;gap:2px;min-width:0"><span style="font-size:15px;font-weight:600">${esc(s.name)}</span>
             <span class="mono muted" style="font-size:12px">${esc(phones)}</span></div></div>
-        <div class="chips" style="justify-content:flex-end">${s.blocked ? App.chip(t("Blocked"), "bad") : ""}${s.funding_awaiting ? App.chip(t("{amount} awaiting", { amount: App.num(s.funding_awaiting) }), "wait") : ""}</div></a>
+        <div class="chips" style="justify-content:flex-end">${s.former ? App.chip(t("No longer staff"), "wait") : ""}${s.blocked ? App.chip(t("Blocked"), "bad") : ""}${s.funding_awaiting ? App.chip(t("{amount} awaiting", { amount: App.num(s.funding_awaiting) }), "wait") : ""}</div></a>
       <div class="parts"><div><span class="k">${esc(t("To be paid"))}</span><b>${esc(App.num(s.to_be_paid))}</b></div>
         <div><span class="k">${esc(t("Cash"))}</span><b>${esc(App.num(s.cash_on_hand))}</b></div>
         <div><span class="k">${esc(t("Needs"))}</span><b class="${s.needs_funding ? "c-rej" : ""}">${esc(App.num(s.needs_funding))}</b></div></div>
       ${s.pending_minutes ? `<span class="mono muted" style="font-size:11px">${esc(t("Pending review: {time}", { time: App.dur(s.pending_minutes) }))}</span>` : ""}
-      ${s.id !== me && !s.blocked ? `<button class="btn ghost" style="height:44px;font-size:14px" data-act="fund" data-id="${s.id}" data-name="${esc(s.name)}" data-needs="${s.needs_funding}">${esc(t("Give funding"))}</button>` : ""}
+      ${s.id !== me && !s.blocked && !s.former ? `<button class="btn ghost" style="height:44px;font-size:14px" data-act="fund" data-id="${s.id}" data-name="${esc(s.name)}" data-needs="${s.needs_funding}">${esc(t("Give funding"))}</button>` : ""}
     </article>`;
   }
 
@@ -291,14 +291,20 @@
   App.actions.fund = async (el) => {
     const key = App.uuid();
     const needs = Number(el.dataset.needs) || 0;
+    let tried = false;
     const ok = await App.sheet({
       title: t("Fund {name}", { name: el.dataset.name }),
       body: amountField(needs, t("Needs funding: {amount}", { amount: App.money(needs) })) + dateNoteFields(),
       submit: t("Give funding"),
       mount: groupDigits,
-      onSubmit: (f) => App.post("/fundings", { staff_id: Number(el.dataset.id), amount: readAmount(f), paid_on: f.paid_on.value, note: f.note.value, client_key: key }),
+      onSubmit: (f) => {
+        const body = { staff_id: Number(el.dataset.id), amount: readAmount(f), paid_on: f.paid_on.value, note: f.note.value, client_key: key };
+        tried = true;
+        return App.post("/fundings", body);
+      },
     });
-    if (ok) { App.toast(t("Sent. It counts once they confirm receiving it.")); App.haptic("success"); await App.refresh(); }
+    if (ok) { App.toast(t("Sent. It counts once they confirm receiving it.")); App.haptic("success"); }
+    if (ok || tried) await App.refresh();
   };
   App.actions["export-staff"] = async (el) => {
     el.disabled = true;
