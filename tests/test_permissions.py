@@ -203,6 +203,8 @@ async def test_void_an_accepted_payment_or_funding(client, team, role, expected)
 
 async def test_a_new_user_is_always_a_worker_with_exactly_one_role(chat, client):
     await chat.say(70, "/start", first_name="New", last_name="Person")
+    await chat.tap(70, "dev:pixel")
+    await chat.tap(70, "inst:pixel")
     await chat.say(70, "New Person")
     await chat.say(70, "901112233")
     me = (await client.get("/api/me", headers=auth(70))).json()

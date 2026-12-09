@@ -41,6 +41,8 @@ class RegisterIn(BaseModel):
     phone: str
     phone_verified: bool = False
     language: str = "uz"
+    # which phone they said they have, in the bot: a key of registration.DEVICES
+    device: str | None = None
 
 
 class LanguageIn(BaseModel):
@@ -132,6 +134,7 @@ async def register(body: RegisterIn, session: SessionDep, settings: SettingsDep)
         phone=registration.clean_phone(body.phone),
         phone_verified=body.phone_verified,
         language=body.language,
+        device=body.device,
     )
     return {"user": _user(user, settings), "webapp_url": _webapp_url(settings)}
 

@@ -2,8 +2,9 @@
 answering a transfer with the buttons under a message (PAY-2).
 
 The steps of a conversation live in `context.user_data`:
-    step      "name" | "phone" (registration), "decline" (typing a decline reason)
+    step      "device" | "install" | "name" | "phone" (registration), "decline" (typing a decline reason)
     lang      the language to speak
+    device    the phone chosen in the device step: a key of DEVICES
     name      the name accepted in the name step
     transfer  the transfer being declined
 """
@@ -29,6 +30,13 @@ log = logging.getLogger(__name__)
 Context = ContextTypes.DEFAULT_TYPE
 
 UNAVAILABLE = "The service is temporarily unavailable. Please try again in a minute."
+# The phones the Minute Data app records on, as the person is asked about theirs. Nobody else can register.
+DEVICES = {"iphone": "iPhone 12 or newer", "pixel": "Pixel 6 or newer", "galaxy": "Galaxy S21 or newer"}
+OTHER_DEVICE = "Other phone"
+# Where each of them gets the Minute Data app
+APP_STORE = "https://apps.apple.com/us/app/minute-data/id6760918280"
+GOOGLE_PLAY = "https://play.google.com/store/apps/details?id=com.bakerdata.minute&hl=en"
+STORES = {"iphone": APP_STORE, "pixel": GOOGLE_PLAY, "galaxy": GOOGLE_PLAY}
 NOT_REGISTERED = "You are not registered yet. Press /start to register."
 BLOCKED = "⛔ Your access has been disabled. Contact an administrator."
 
@@ -56,6 +64,18 @@ def language_buttons() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton(name, callback_data=f"lang:{code}") for code, name in LANGUAGE_NAMES.items()]])
 
 
+def device_buttons(lang: str) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(t(lang, label), callback_data=f"dev:{key}")] for key, label in DEVICES.items()]
+    return InlineKeyboardMarkup([*rows, [InlineKeyboardButton(t(lang, OTHER_DEVICE), callback_data="dev:other")]])
+
+
+def install_buttons(lang: str, device: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(t(lang, "⬇️ Download Minute Data"), url=STORES[device])],
+        [InlineKeyboardButton(t(lang, "✅ I have installed the app"), callback_data=f"inst:{device}")],
+    ])
+
+
 def phone_keyboard(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup([[KeyboardButton(t(lang, "📱 Share phone number"), request_contact=True)]],
                                resize_keyboard=True, one_time_keyboard=True)
@@ -64,8 +84,36 @@ def phone_keyboard(lang: str) -> ReplyKeyboardMarkup:
 # ---- registration
 
 
+async def _ask_device(update: Update, context: Context) -> None:
+    """Step 1: which phone they have. Answered with a button."""
+    lang = _lang(update, context)
+    await update.effective_chat.send_message(t(lang, "📱 Which phone do you have?"), reply_markup=device_buttons(lang))
+
+
+async def _ask_install(update: Update, context: Context) -> None:
+    """Step 2: the Minute Data app from the store of their phone, and a button to say it is installed."""
+    lang, device = _lang(update, context), context.user_data.get("device")
+    if device not in DEVICES:
+        context.user_data["step"] = "device"
+        await _ask_device(update, context)
+        return
+    text = t(lang, "To record, you need the <b>Minute Data</b> app. Install it on your phone, then come back here and tap the button below.")
+    await update.effective_chat.send_message(text, reply_markup=install_buttons(lang, device))
+
+
+async def _ask_again(update: Update, context: Context) -> bool:
+    """The first two steps are answered with a button: anything else shows the question again (ONB-6).
+    Says whether the conversation is at one of them."""
+    step = context.user_data.get("step")
+    if step == "device":
+        await _ask_device(update, context)
+    elif step == "install":
+        await _ask_install(update, context)
+    return step in ("device", "install")
+
+
 async def _ask_name(update: Update, context: Context) -> None:
-    """Step 1. The Telegram profile name is offered as a one-tap suggestion when it is a full name (ONB-2)."""
+    """Step 3. The Telegram profile name is offered as a one-tap suggestion when it is a full name (ONB-2)."""
     lang, tg = _lang(update, context), update.effective_user
     text, keyboard = t(lang, "To register, send your <b>first and last name</b>."), ReplyKeyboardRemove()
     try:
@@ -78,7 +126,7 @@ async def _ask_name(update: Update, context: Context) -> None:
 
 
 async def _ask_phone(update: Update, context: Context) -> None:
-    """Step 2."""
+    """Step 4."""
     lang = _lang(update, context)
     text = t(lang, "Thanks, {name}! Now your <b>phone number</b>: tap the button below, or type it like +998 90 123 45 67.",
              name=escape(context.user_data.get("name", "")))
@@ -99,7 +147,7 @@ async def _greet(update: Update, context: Context, info: dict) -> None:
 
 
 async def start(update: Update, context: Context) -> None:
-    """/start. Registered: greet. Otherwise registration starts, or starts over, from the name (ONB-9)."""
+    """/start. Registered: greet. Otherwise registration starts, or starts over, from the phone they have (ONB-9)."""
     tg = update.effective_user
     info = await _backend(context).lookup(tg.id, tg.username)
     if info["registered"]:
@@ -108,10 +156,53 @@ async def start(update: Update, context: Context) -> None:
         return
     lang = _lang(update, context)
     context.user_data.clear()
-    context.user_data.update(step="name", lang=lang)
+    context.user_data.update(step="device", lang=lang)
     await update.effective_chat.send_message(
         t(lang, "👋 Welcome! This bot shows what you earned for recording on your phone and keeps track of your payments."),
+        reply_markup=ReplyKeyboardRemove(),  # starting over: a keyboard of the earlier try goes away
     )  # in the language of their Telegram; /language and the app change it
+    await _ask_device(update, context)
+
+
+async def on_device(update: Update, context: Context) -> None:
+    """A phone button (step 1). One of the listed phones goes on to the Minute Data app; any other phone
+    can't register."""
+    query, tg = update.callback_query, update.effective_user
+    choice = query.data.split(":", 1)[1]
+    info = await _backend(context).lookup(tg.id, tg.username)
+    await query.answer()
+    if info["registered"]:  # a button of an old message
+        await _greet(update, context, info)
+        return
+    lang = context.user_data["lang"] = _lang(update, context)
+    context.user_data.pop("name", None)
+    if choice not in DEVICES:
+        # still at this step: the buttons stay, for someone who tapped the wrong one
+        context.user_data["step"] = "device"
+        context.user_data.pop("device", None)
+        await update.effective_chat.send_message(t(lang, "Unfortunately, you cannot proceed with your current phone."))
+        return
+    context.user_data.update(step="install", device=choice)
+    await _ask_install(update, context)
+
+
+async def on_installed(update: Update, context: Context) -> None:
+    """"I have installed the app" (step 2): registration goes on with the name."""
+    query, tg = update.callback_query, update.effective_user
+    device = query.data.split(":", 1)[1]
+    info = await _backend(context).lookup(tg.id, tg.username)
+    await query.answer()
+    if info["registered"]:  # a button of an old message
+        await _greet(update, context, info)
+        return
+    context.user_data["lang"] = _lang(update, context)
+    if device not in DEVICES:
+        return
+    context.user_data["device"] = device
+    if context.user_data.get("step") == "phone" and context.user_data.get("name"):  # tapped again later: the name is kept
+        await _ask_phone(update, context)
+        return
+    context.user_data["step"] = "name"
     await _ask_name(update, context)
 
 
@@ -121,7 +212,7 @@ async def _register(update: Update, context: Context, phone: str, verified: bool
     try:
         info = await _backend(context).register(
             telegram_id=tg.id, username=tg.username, full_name=context.user_data.get("name", ""), phone=phone,
-            phone_verified=verified, language=lang,
+            phone_verified=verified, language=lang, device=context.user_data.get("device"),
         )
     except BackendError as e:
         # ONB-6, ONB-7: the same question again, with a short explanation
@@ -158,7 +249,7 @@ async def on_text(update: Update, context: Context) -> None:
         await _register(update, context, phone, verified=False)
     elif step == "decline":
         await _decline(update, context, context.user_data.get("transfer"), text)
-    else:
+    elif not await _ask_again(update, context):
         await _small_talk(update, context)
 
 
@@ -166,7 +257,8 @@ async def on_contact(update: Update, context: Context) -> None:
     """The Share phone number button. Only the person's own contact counts (ONB-3)."""
     lang, contact = _lang(update, context), update.effective_message.contact
     if context.user_data.get("step") != "phone":
-        await _small_talk(update, context)
+        if not await _ask_again(update, context):
+            await _small_talk(update, context)
         return
     if contact.user_id != update.effective_user.id:
         await update.effective_chat.send_message(
@@ -191,7 +283,7 @@ async def on_other(update: Update, context: Context) -> None:
         await update.effective_chat.send_message(
             t(lang, "Please send your phone number: tap the button below, or type it like +998 90 123 45 67."),
             reply_markup=phone_keyboard(lang))
-    else:
+    elif not await _ask_again(update, context):
         await _small_talk(update, context)
 
 
@@ -208,7 +300,7 @@ async def _small_talk(update: Update, context: Context) -> None:
 
 
 async def app_command(update: Update, context: Context) -> None:
-    if context.user_data.get("step") in ("name", "phone"):
+    if context.user_data.get("step") in ("device", "install", "name", "phone"):
         await on_other(update, context)
     else:
         await _small_talk(update, context)
@@ -239,7 +331,9 @@ async def on_language(update: Update, context: Context) -> None:
     context.user_data["lang"] = code
     await query.answer(t(code, "Language: {name} ✅", name=LANGUAGE_NAMES[code]))
     step = context.user_data.get("step")
-    if step == "name":  # registration goes on in the new language
+    if await _ask_again(update, context):  # registration goes on in the new language
+        pass
+    elif step == "name":
         await _ask_name(update, context)
     elif step == "phone":
         await _ask_phone(update, context)
@@ -345,6 +439,8 @@ def add_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("language", language_command, filters=private))
     application.add_handler(CommandHandler("help", help_command, filters=private))
     application.add_handler(CallbackQueryHandler(on_language, pattern=r"^lang:\w+$"))
+    application.add_handler(CallbackQueryHandler(on_device, pattern=r"^dev:\w+$"))
+    application.add_handler(CallbackQueryHandler(on_installed, pattern=r"^inst:\w+$"))
     application.add_handler(CallbackQueryHandler(on_transfer, pattern=r"^tr:\d+:[ad]$"))
     application.add_handler(CallbackQueryHandler(on_decline_choice, pattern=r"^trd:\d+:(skip|back)$"))
     application.add_handler(MessageHandler(private & filters.CONTACT, on_contact))

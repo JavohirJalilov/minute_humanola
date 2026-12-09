@@ -19,6 +19,21 @@ TEXTS: dict[str, tuple[str, str]] = {
         "👋 Xush kelibsiz! Bu bot telefoningizda yozib olganingiz uchun qancha ishlab topganingizni ko'rsatadi va to'lovlaringizni hisobga oladi.",
         "👋 Добро пожаловать! Этот бот показывает, сколько вы заработали за записи на телефоне, и ведёт учёт ваших выплат.",
     ),
+    "📱 Which phone do you have?": ("📱 Telefoningiz qaysi?", "📱 Какой у вас телефон?"),
+    "iPhone 12 or newer": ("iPhone 12 yoki undan yangi", "iPhone 12 или новее"),
+    "Pixel 6 or newer": ("Pixel 6 yoki undan yangi", "Pixel 6 или новее"),
+    "Galaxy S21 or newer": ("Galaxy S21 yoki undan yangi", "Galaxy S21 или новее"),
+    "Other phone": ("Boshqa telefon", "Другой телефон"),
+    "Unfortunately, you cannot proceed with your current phone.": (
+        "Afsuski, hozirgi telefoningiz bilan davom eta olmaysiz.",
+        "К сожалению, с вашим нынешним телефоном продолжить нельзя.",
+    ),
+    "To record, you need the <b>Minute Data</b> app. Install it on your phone, then come back here and tap the button below.": (
+        "Yozib olish uchun <b>Minute Data</b> ilovasi kerak. Uni telefoningizga o'rnating, so'ng shu yerga qaytib, quyidagi tugmani bosing.",
+        "Для записи нужно приложение <b>Minute Data</b>. Установите его на телефон, затем вернитесь сюда и нажмите кнопку ниже.",
+    ),
+    "⬇️ Download Minute Data": ("⬇️ Minute Data ilovasini yuklab olish", "⬇️ Скачать Minute Data"),
+    "✅ I have installed the app": ("✅ Ilovani o'rnatdim", "✅ Приложение установлено"),
     "To register, send your <b>first and last name</b>.": (
         "Ro'yxatdan o'tish uchun <b>ism va familiyangizni</b> yuboring.",
         "Чтобы зарегистрироваться, отправьте <b>имя и фамилию</b>.",

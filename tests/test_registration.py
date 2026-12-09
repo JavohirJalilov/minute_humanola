@@ -12,9 +12,12 @@ from tests.conftest import add_user, auth, buttons_of
 PROFILE = {"first_name": "Aziz", "last_name": "Karimov", "username": "aziz_k", "language_code": "en"}
 
 
-async def begin(chat, telegram_id: int) -> None:
-    """Press Start from a Telegram set to English, so the tests can read the bot's answers."""
+async def begin(chat, telegram_id: int, device: str = "iphone") -> None:
+    """Press Start from a Telegram set to English, so the tests can read the bot's answers, say which
+    phone and that the Minute Data app is installed: the bot now asks for the name."""
     await chat.say(telegram_id, "/start", **PROFILE)
+    await chat.tap(telegram_id, f"dev:{device}", **PROFILE)
+    await chat.tap(telegram_id, f"inst:{device}", **PROFILE)
 
 
 async def the_user(telegram_id: int) -> User | None:
@@ -25,11 +28,29 @@ async def the_user(telegram_id: int) -> User | None:
 # ---- the whole flow
 
 
-async def test_start_name_phone_registers_a_worker(chat, client):
+async def test_start_phone_app_name_number_registers_a_worker(chat, client):
     await chat.say(7, "/start", **PROFILE)
-    welcome, question = chat.telegram.messages(7)
+    welcome, which = chat.telegram.messages(7)
     # no language question: the bot speaks the language of their Telegram (English here) straight away
     assert "Welcome" in welcome["text"] and not buttons_of(welcome)
+    # first, which phone they have: a button each, under the message
+    assert "Which phone" in which["text"] and "inline_keyboard" in which["reply_markup"]
+    assert [(b["text"], b["callback_data"]) for b in buttons_of(which)] == [
+        ("iPhone 12 or newer", "dev:iphone"), ("Pixel 6 or newer", "dev:pixel"), ("Galaxy S21 or newer", "dev:galaxy"),
+        ("Other phone", "dev:other")]
+    assert all(len(row) == 1 for row in which["reply_markup"]["inline_keyboard"])  # one under another
+
+    # then the Minute Data app, from the store of that phone, and a button to say it is installed
+    await chat.tap(7, "dev:iphone", **PROFILE)
+    install = chat.telegram.last(7)
+    download, installed = buttons_of(install)
+    assert "Minute Data" in install["text"] and "inline_keyboard" in install["reply_markup"]
+    assert download["url"] == "https://apps.apple.com/us/app/minute-data/id6760918280"
+    assert (installed["text"], installed["callback_data"]) == ("✅ I have installed the app", "inst:iphone")
+    assert await the_user(7) is None
+
+    await chat.tap(7, "inst:iphone", **PROFILE)
+    question = chat.telegram.last(7)
     assert "first and last name" in question["text"]
     assert [b["text"] for b in buttons_of(question)] == ["Aziz Karimov"]  # ONB-2: one-tap suggestion
 
@@ -67,7 +88,7 @@ async def test_registration_is_audited(chat):
     await chat.say(8, "+998 90 123 45 67", **PROFILE)
     async with db.ReadSession() as s:
         entry = await s.scalar(select(AuditLog).where(AuditLog.action == "user.registered"))
-    assert entry is not None and entry.details == {"phone_verified": False}
+    assert entry is not None and entry.details == {"phone_verified": False, "device": "iphone"}  # and the phone they said
 
 
 # ---- each rule
@@ -169,25 +190,124 @@ async def test_start_again_after_registering_greets_by_name(chat):
         assert len(list(await s.scalars(select(User)))) == 1
 
 
-async def test_start_in_the_middle_restarts_from_the_name(chat):
+async def test_start_in_the_middle_restarts_from_the_phone_they_have(chat):
     await begin(chat, 7)
     await chat.say(7, "Wrong Person", **PROFILE)
     assert "phone number" in chat.telegram.last(7)["text"]
     await chat.say(7, "/start", **PROFILE)  # ONB-9
-    assert "first and last name" in chat.telegram.last(7)["text"]
+    welcome, which = chat.telegram.messages(7)[-2:]
+    assert welcome["reply_markup"] == {"remove_keyboard": True}  # the Share phone number button goes away
+    assert "Which phone" in which["text"]
+    await chat.say(7, "Aziz Karimov", **PROFILE)  # not yet: the phone comes first
+    assert "Which phone" in chat.telegram.last(7)["text"] and await the_user(7) is None
+    await chat.tap(7, "dev:galaxy", **PROFILE)
+    await chat.tap(7, "inst:galaxy", **PROFILE)
     await chat.say(7, "Aziz Karimov", **PROFILE)
     await chat.say(7, "901234567", **PROFILE)
     assert (await the_user(7)).full_name == "Aziz Karimov"
 
 
+# ---- the phone they have, and the Minute Data app
+
+
+@pytest.mark.parametrize("device, store", [
+    ("iphone", "https://apps.apple.com/us/app/minute-data/id6760918280"),
+    ("pixel", "https://play.google.com/store/apps/details?id=com.bakerdata.minute&hl=en"),
+    ("galaxy", "https://play.google.com/store/apps/details?id=com.bakerdata.minute&hl=en"),
+])
+async def test_each_supported_phone_gets_the_app_from_its_own_store(chat, device, store):
+    await chat.say(7, "/start", **PROFILE)
+    await chat.tap(7, f"dev:{device}", **PROFILE)
+    download, installed = buttons_of(chat.telegram.last(7))
+    assert download["url"] == store and installed["callback_data"] == f"inst:{device}"
+    await chat.tap(7, f"inst:{device}", **PROFILE)
+    await chat.say(7, "Aziz Karimov", **PROFILE)
+    await chat.say(7, "901234567", **PROFILE)
+    async with db.ReadSession() as s:
+        entry = await s.scalar(select(AuditLog).where(AuditLog.action == "user.registered"))
+    assert (await the_user(7)) is not None and entry.details["device"] == device
+
+
+async def test_another_phone_cannot_register(chat):
+    await chat.say(7, "/start", **PROFILE)
+    await chat.tap(7, "dev:other", **PROFILE)
+    refusal = chat.telegram.last(7)
+    assert refusal["text"] == "Unfortunately, you cannot proceed with your current phone." and not buttons_of(refusal)
+    # nothing they send gets them further: the bot asks about the phone again
+    for text in ("Aziz Karimov", "901234567", "/app"):
+        await chat.say(7, text, **PROFILE)
+        assert "Which phone" in chat.telegram.last(7)["text"]
+    await chat.share_contact(7, "998901234567", **PROFILE)
+    assert "Which phone" in chat.telegram.last(7)["text"]
+    await chat.send_photo(7, **PROFILE)
+    assert "Which phone" in chat.telegram.last(7)["text"]
+    assert await the_user(7) is None
+    # tapped the wrong button: the others still work
+    await chat.tap(7, "dev:pixel", **PROFILE)
+    assert "Minute Data" in chat.telegram.last(7)["text"]
+
+
+async def test_the_name_is_not_asked_before_the_app_is_installed(chat):
+    await chat.say(7, "/start", **PROFILE)
+    await chat.tap(7, "dev:iphone", **PROFILE)
+    for send in (lambda: chat.say(7, "Aziz Karimov", **PROFILE), lambda: chat.send_photo(7, **PROFILE),
+                 lambda: chat.share_contact(7, "998901234567", **PROFILE), lambda: chat.say(7, "/app", **PROFILE)):
+        await send()
+        again = chat.telegram.last(7)  # the same step again, with its buttons
+        assert "Minute Data" in again["text"] and [b.get("callback_data") for b in buttons_of(again)] == [None, "inst:iphone"]
+    assert await the_user(7) is None
+    await chat.tap(7, "inst:iphone", **PROFILE)
+    assert "first and last name" in chat.telegram.last(7)["text"]
+    # the button tapped again after the name was given: the name is kept
+    await chat.say(7, "Aziz Karimov", **PROFILE)
+    await chat.tap(7, "inst:iphone", **PROFILE)
+    assert "Thanks, Aziz Karimov" in chat.telegram.last(7)["text"]
+    await chat.say(7, "901234567", **PROFILE)
+    assert (await the_user(7)).full_name == "Aziz Karimov"
+
+
+async def test_a_button_of_the_registration_does_nothing_to_a_registered_person(chat):
+    await add_user(7, "Aziz Karimov")
+    for data in ("dev:other", "dev:iphone", "inst:iphone"):
+        await chat.tap(7, data, **PROFILE)
+        last = chat.telegram.last(7)
+        assert "Hello, Aziz Karimov" in last["text"] and buttons_of(last)[0]["web_app"]
+
+
+@pytest.mark.parametrize("language, which, refusal, app, name", [
+    ("ru", "Какой у вас телефон", "К сожалению", "Minute Data", "имя и фамилию"),
+    ("uz", "Telefoningiz qaysi", "Afsuski", "Minute Data", "ism va familiyangizni"),
+])
+async def test_the_new_steps_speak_uzbek_and_russian(chat, language, which, refusal, app, name):
+    person = {"first_name": "Aziz", "last_name": "Karimov", "language_code": language}
+    await chat.say(7, "/start", **person)
+    question = chat.telegram.last(7)
+    assert which in question["text"]
+    assert all("or newer" not in b["text"] and b["text"] != "Other phone" for b in buttons_of(question))
+    await chat.tap(7, "dev:other", **person)
+    assert refusal in chat.telegram.last(7)["text"]
+    await chat.tap(7, "dev:galaxy", **person)
+    install = chat.telegram.last(7)
+    assert app in install["text"] and all("Download" not in b["text"] and "installed" not in b["text"] for b in buttons_of(install))
+    await chat.tap(7, "inst:galaxy", **person)
+    assert name in chat.telegram.last(7)["text"]
+
+
 async def test_language_follows_telegram_and_can_be_changed(chat):
     await chat.say(7, "/start", first_name="Азиз", last_name="Каримов", language_code="ru")  # NFR-15
-    assert "имя и фамилию" in chat.telegram.last(7)["text"]
+    assert "Какой у вас телефон" in chat.telegram.last(7)["text"]
     await chat.say(8, "/start", first_name="Aziz", last_name="Karimov", language_code="de")
-    assert "ism va familiyangizni" in chat.telegram.last(8)["text"]  # Uzbek unless Telegram is Russian or English
+    assert "Telefoningiz qaysi" in chat.telegram.last(8)["text"]  # Uzbek unless Telegram is Russian or English
     await chat.say(9, "/start", first_name="Aziz", last_name="Karimov", language_code="en-GB")
-    assert "first and last name" in chat.telegram.last(9)["text"]
+    assert "Which phone" in chat.telegram.last(9)["text"]
+    # the language changed in the middle: the step they are at is asked again in it
     await chat.tap(8, "lang:en", first_name="Aziz", last_name="Karimov", language_code="de")
+    assert "Which phone" in chat.telegram.last(8)["text"]
+    await chat.tap(8, "dev:pixel", first_name="Aziz", last_name="Karimov", language_code="de")
+    await chat.tap(8, "lang:ru", first_name="Aziz", last_name="Karimov", language_code="de")
+    assert "Установите его на телефон" in chat.telegram.last(8)["text"]
+    await chat.tap(8, "lang:en", first_name="Aziz", last_name="Karimov", language_code="de")
+    await chat.tap(8, "inst:pixel", first_name="Aziz", last_name="Karimov", language_code="de")
     assert "first and last name" in chat.telegram.last(8)["text"]
     await chat.say(8, "Aziz Karimov", language_code="de")
     await chat.say(8, "901234567", language_code="de")

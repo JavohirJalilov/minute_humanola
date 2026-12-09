@@ -68,6 +68,10 @@ async def phone_must_be_free(session: AsyncSession, phone: str, telegram_id: int
         raise AppError("phone_taken", TAKEN, 409)
 
 
+# The phones a person can say they have when they register in the bot (bot/handlers.py DEVICES)
+DEVICES = ("iphone", "pixel", "galaxy")
+
+
 async def register(
     session: AsyncSession,
     *,
@@ -77,9 +81,11 @@ async def register(
     phone: str,
     phone_verified: bool,
     language: str,
+    device: str | None = None,
 ) -> User:
     """Save the account with the Worker role (ROLE-1). One Telegram account is one user (ONB-8) and a
-    phone number belongs to one account (ONB-7). Commits."""
+    phone number belongs to one account (ONB-7). The phone they said they have is kept with the record of
+    the registration. Commits."""
     existing = await find_user(session, telegram_id)
     if existing is not None:
         return existing
@@ -104,6 +110,7 @@ async def register(
         if existing is not None:
             return existing
         raise AppError("phone_taken", TAKEN, 409)
-    audit.record(session, user.id, "user.registered", target_user_id=user.id, phone_verified=phone_verified)
+    said = {"device": device} if device in DEVICES else {}
+    audit.record(session, user.id, "user.registered", target_user_id=user.id, phone_verified=phone_verified, **said)
     await session.commit()
     return user
