@@ -276,7 +276,7 @@ async def test_without_a_login_the_sync_says_so(settings):
 
 async def test_rejections_reach_the_worker_as_one_summary_a_day(remote, settings, team):
     remote.rows = [upload("s1", status="flagged", minutes=20, recorded="2026-11-10T05:00:00Z"),
-                   upload("s2", status="flagged", minutes=95, recorded="2026-11-11T05:00:00Z"),
+                   upload("s2", status="flagged", minutes=95, recorded="2026-11-11T05:00:00Z", uploaded="2026-11-11T09:00:00Z"),
                    upload("s3", status="accepted"),
                    upload("s4", status="flagged", email="stranger@example.com")]
     remote.reasons = {"s1": "Too dark: Nothing can be seen\nSecond video: blurry", "s2": ""}
@@ -287,7 +287,7 @@ async def test_rejections_reach_the_worker_as_one_summary_a_day(remote, settings
     assert "10/11/2026 · 0h 20m — Too dark: Nothing can be seen" in summary.text  # the date, the length, UseMinute's reason
     assert "11/11/2026 · 1h 35m" in summary.text and "Second video" not in summary.text
 
-    remote.rows.append(upload("s5", status="flagged", recorded="2026-11-12T05:00:00Z"))
+    remote.rows.append(upload("s5", status="flagged", recorded="2026-11-12T05:00:00Z", uploaded="2026-11-12T09:00:00Z"))
     await jobs.sync_and_notify(settings)
     assert len(await outbox_rows("recordings.rejected")) == 1  # at most one summary message per day
     clock.shift(timedelta(days=1))
