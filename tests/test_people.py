@@ -174,6 +174,36 @@ async def test_the_profile(client, team):
     assert (await client.get("/api/users/424242", headers=auth(team.admin))).status_code == 404
 
 
+async def test_a_staff_members_profile_lists_their_workers(client, team):
+    await add_rate(60_000)
+    await add_recording(CAM, 60)
+    await assign(team.bek, team.staff)  # not linked yet
+    await assign(team.cem, team.staff)
+    await company_login(team.cem, "25177", ago=timedelta(hours=2))  # a company worker
+    await assign(team.admin2, team.staff)  # an Admin can have a staff member too
+    body = (await client.get(f"/api/users/{team.staff.id}", headers=auth(team.admin))).json()
+    assert body["workers"] == 4
+    assert [r["name"] for r in body["team"]] == ["Bek Worker", "Adam Admin", "Ali Worker", "Cem Worker"]  # attention first
+    rows = {r["name"]: r for r in body["team"]}
+    ali = rows["Ali Worker"]  # the same row as in the Users lists
+    assert (ali["id"], ali["linked"], ali["remaining"], ali["role"], ali["staff"]["name"]) == (team.ali.id, True, 60_000, "worker", "Sam Staff")
+    assert ali["phone_masked"].startswith("+998 ••") and team.ali.phone not in str(body["team"])
+    assert (rows["Bek Worker"]["not_linked"], rows["Bek Worker"]["no_staff"]) == (True, False)
+    assert (rows["Cem Worker"]["entity_id"], rows["Cem Worker"]["not_linked"]) == ("25177", False)
+    assert rows["Adam Admin"]["role"] == "admin"
+    # a worker moved to someone else leaves the list; a person with no workers has an empty one
+    r = await client.post(f"/api/users/{team.bek.id}/staff", json={"staff_id": team.staff2.id}, headers=auth(team.admin))
+    assert r.status_code == 200, r.text
+    body = (await client.get(f"/api/users/{team.staff.id}", headers=auth(team.admin))).json()
+    assert "Bek Worker" not in [r["name"] for r in body["team"]] and body["workers"] == 3
+    assert [r["name"] for r in (await client.get(f"/api/users/{team.staff2.id}", headers=auth(team.admin))).json()["team"]] == ["Bek Worker"]
+    for nobody in (team.ali, team.admin):
+        body = (await client.get(f"/api/users/{nobody.id}", headers=auth(team.admin))).json()
+        assert body["team"] == [] and body["workers"] == 0
+    # only Admins open a profile
+    assert (await client.get(f"/api/users/{team.staff.id}", headers=auth(team.staff))).status_code == 403
+
+
 async def test_make_staff_and_remove_staff(client, team):
     r = await client.post(f"/api/users/{team.bek.id}/role", json={"role": "staff"}, headers=auth(team.admin))
     assert r.status_code == 200 and r.json()["role"] == "staff"

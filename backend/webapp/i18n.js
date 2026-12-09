@@ -239,6 +239,7 @@
     ["Statement to chat", "Hisobot chatga", "Выписка в чат"],
     ["Their workers", "Uning ishchilari", "Его работники"],
     ["No workers are assigned.", "Ishchilar biriktirilmagan.", "Работники не назначены."],
+    ["Their own earnings", "O'zining daromadi", "Собственный заработок"],
     ["Their funds", "Uning mablag'lari", "Его средства"],
 
     // ---- Users

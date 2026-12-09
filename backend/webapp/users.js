@@ -23,23 +23,25 @@
   }
   const tabLabel = (key, count) => t(TABS.find(([k]) => k === key)[1], { count });
 
-  function row(r) {
+  /** A person in a list. `of`: the staff member whose profile lists them, so the row doesn't name that person
+      again and the worker's profile goes back there. */
+  function row(r, of) {
     // how they signed in, on its own line: beside the phone number it breaks in the middle on a narrow screen
     const how = [r.linked ? t("Email") : "", r.entity_id ? `${t("Unique ID")} ${r.entity_id}` : ""].filter(Boolean).join(" · ");
     const flags = [r.switch ? App.chip(t("Email switch"), "wait") : "", r.not_linked ? App.chip(t("Not linked"), "wait") : "", r.no_staff ? App.chip(t("No staff"), "wait") : "", r.blocked ? App.chip(t("Blocked"), "bad") : ""].join("");
     const money = r.overpaid ? t("Overpaid {amount}", { amount: App.money(r.overpaid) }) : r.remaining ? t("Owed {amount}", { amount: App.money(r.remaining) }) : "";
-    const own = [money, r.staff ? t("Staff: {name}", { name: r.staff.name }) : ""].filter(Boolean).join(" · ");
+    const own = [money, r.staff && !of ? t("Staff: {name}", { name: r.staff.name }) : ""].filter(Boolean).join(" · ");
     // Staff, and Admins who have workers: the workers they answer for, and what those are still owed
     const led = r.team && (r.role === "staff" || r.team.workers > 0);
     const team = led ? t("{workers} workers · {phones} phones", { workers: r.team.workers, phones: r.team.phones }) : "";
-    return `<a class="item" href="#/users/${r.id}"><div style="display:flex;gap:12px;align-items:center;min-width:0;flex:1">
+    return `<a class="item" href="#/users/${r.id}${of ? "?from=user-" + of : ""}"><div style="display:flex;gap:12px;align-items:center;min-width:0;flex:1">
         <div class="avatar" aria-hidden="true">${esc(App.initials(r.name))}</div>
         <div class="main"><b>${esc(r.name)} ${App.roleBadge(r.role)}</b><span class="mono">${esc(r.phone_masked)}</span>
           ${how ? `<span class="mono">${esc(how)}</span>` : ""}${team ? `<span>${esc(team)}</span>` : ""}${own ? `<span>${esc(own)}</span>` : ""}</div></div>
       <div class="end">${led ? `<span class="mono" style="font-size:12px">${esc(App.money(r.team.remaining))}</span>` : ""}${flags}</div></a>`;
   }
   function rows(d) {
-    let html = d.rows.length ? `<div class="list">${d.rows.map(row).join("")}</div>` : App.empty(t("Nobody matches."));
+    let html = d.rows.length ? `<div class="list">${d.rows.map((r) => row(r)).join("")}</div>` : App.empty(t("Nobody matches."));
     if (d.total > d.rows.length) html += `<button class="btn ghost" data-act="more-users">${esc(t("Show more ({count} left)", { count: d.total - d.rows.length }))}</button>`;
     // A search looks in this list only: say where else the name was found
     const also = d.found ? TABS.filter(([k]) => k !== d.tab && d.found[k]) : [];
@@ -95,7 +97,8 @@
 
   App.page("users/:id", {
     section: "users",
-    back: () => App.cache.usersList || "#/users",
+    // opened from a staff member's workers: back to that staff member; otherwise to the list as it was
+    back: (p, q) => (q.from && /^user-\d+$/.test(q.from) ? `#/users/${q.from.slice(5)}` : App.cache.usersList || "#/users"),
     async render(p) {
       const d = await App.get(`/users/${p.id}`);
       App.cache.profile = d;
@@ -120,6 +123,12 @@
           ${r.reason ? `<p class="muted" style="font-size:13px;margin:0">“${esc(r.reason)}”</p>` : ""}
           ${a.decide_switch ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="approve-switch">${esc(t("Approve"))}</button>
             <button class="btn sm danger" data-act="decline-switch">${esc(t("Decline"))}</button></div>` : ""}</div>`;
+      }
+      // Staff, and anyone else with workers: the workers they answer for, each opening that worker's profile
+      if (d.team.length || u.role === "staff") {
+        html += App.labelRow(t("Their workers"), String(d.team.length));
+        html += d.team.length ? `<div class="list">${d.team.map((r) => row(r, u.id)).join("")}</div>` : App.empty(t("No workers are assigned."));
+        html += App.labelRow(t("Their own earnings"));
       }
       // the money summary from section 8
       html += `<section class="hero"><div class="row"><span class="k">${esc(t(s.overpaid ? "Overpaid" : "Remaining"))}</span></div>

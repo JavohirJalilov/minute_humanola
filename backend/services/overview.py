@@ -430,6 +430,37 @@ TABS = ("workers", "staff", "admins")
 METHODS = ("email", "id", "phone")
 
 
+def _person_row(u: User, role: roles.Role, email: str | None, badge: str | None, staff: User | None, money: Money,
+                switch: bool, team: dict | None = None) -> dict:
+    """A person as a row of a Users list, with the marks for what needs attention."""
+    # Who is expected to link their own UseMinute email: a worker, unless they are a company worker. Those
+    # record with the company's cameras under a Unique ID and are not paid here, so they need neither an
+    # email nor a staff member. Whoever has an email is paid for it, and needs a staff member for that.
+    expected = role == roles.Role.WORKER and badge is None
+    return {
+        "id": u.id,
+        "name": u.full_name,
+        "phone_masked": formats.mask_phone(u.phone),
+        "role": role,
+        "blocked": u.is_blocked,
+        "linked": email is not None,
+        # a company worker: the Unique ID they last logged in with, also after that login ended
+        "entity_id": badge,
+        "phones": 1 if email else 0,
+        "not_linked": email is None and expected,
+        "no_staff": staff is None and (email is not None or expected),
+        "switch": switch,
+        "staff": person(staff),
+        "remaining": money.remaining,
+        "overpaid": money.overpaid,
+        "team": team,
+    }
+
+
+def _attention_first(row: dict) -> tuple:
+    return (not row["switch"], not (row["not_linked"] or row["no_staff"]), row["name"].lower())
+
+
 def _tab_of(role: roles.Role) -> str:
     return "workers" if role == roles.Role.WORKER else "staff" if role == roles.Role.STAFF else "admins"
 
@@ -465,21 +496,15 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
     filters = {"switch": sum(1 for u in everyone if u.id in switching), "not_linked": 0, "no_staff": 0, "owed": 0, "blocked": 0}
     methods = dict.fromkeys(METHODS, 0)
     for u in shown:
-        role = role_of[u.id]
         email = linked.get(u.id)
         badge = badges.get(u.id)
-        staff = by_id.get(assigned.get(u.id))
-        # Who is expected to link their own UseMinute email: a worker, unless they are a company worker. Those
-        # record with the company's cameras under a Unique ID and are not paid here, so they need neither an
-        # email nor a staff member. Whoever has an email is paid for it, and needs a staff member for that.
-        expected = role == roles.Role.WORKER and badge is None
-        flags = {
-            "switch": u.id in switching,
-            "not_linked": email is None and expected,
-            "no_staff": staff is None and (email is not None or expected),
-            "owed": money[u.id].remaining > 0,
-            "blocked": u.is_blocked,
-        }
+        team = None
+        if u.id in teams:
+            mine = [money[w] for w in teams[u.id]]
+            team = {"workers": len(mine), "phones": sum(m.phones for m in mine), "remaining": sum(m.remaining for m in mine)}
+        row = _person_row(u, role_of[u.id], email, badge, by_id.get(assigned.get(u.id)), money[u.id], u.id in switching, team)
+        flags = {"switch": row["switch"], "not_linked": row["not_linked"], "no_staff": row["no_staff"],
+                 "owed": row["remaining"] > 0, "blocked": u.is_blocked}
         how = {"email": email is not None, "id": badge is not None, "phone": email is None and badge is None}
         if u.id in in_tab:
             for name, on in flags.items():
@@ -488,29 +513,8 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
                 methods[name] += on
         if (flt and not flags.get(flt, False)) or (method and not how.get(method, False)) or not _matches(u, q, email, badge):
             continue
-        team = None
-        if u.id in teams:
-            mine = [money[w] for w in teams[u.id]]
-            team = {"workers": len(mine), "phones": sum(m.phones for m in mine), "remaining": sum(m.remaining for m in mine)}
-        rows.append({
-            "id": u.id,
-            "name": u.full_name,
-            "phone_masked": formats.mask_phone(u.phone),
-            "role": role,
-            "blocked": u.is_blocked,
-            "linked": email is not None,
-            # a company worker: the Unique ID they last logged in with, also after that login ended
-            "entity_id": badge,
-            "phones": 1 if email else 0,
-            "not_linked": flags["not_linked"],
-            "no_staff": flags["no_staff"],
-            "switch": flags["switch"],
-            "staff": person(staff),
-            "remaining": money[u.id].remaining,
-            "overpaid": money[u.id].overpaid,
-            "team": team,
-        })
-    rows.sort(key=lambda r: (not r["switch"], not (r["not_linked"] or r["no_staff"]), r["name"].lower()))
+        rows.append(row)
+    rows.sort(key=_attention_first)
     out = {"tab": tab if tab in TABS else "all", "counts": counts, "filters": filters, "methods": methods, "total": len(rows),
            "rows": rows[offset : offset + limit], "synced_at": iso(await doppi.last_updated(session))}
     if q.strip():
@@ -520,6 +524,24 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
             found[tab_of[u.id]] += _matches(u, q, linked.get(u.id), badges.get(u.id))
         out["found"] = found
     return out
+
+
+async def _team_rows(session: AsyncSession, settings: Settings, staff: User) -> list[dict]:
+    """The workers assigned to this person, as rows of the Users lists, those needing attention first."""
+    q = select(User).join(StaffAssignment, StaffAssignment.worker_id == User.id)
+    members = list(await session.scalars(q.where(StaffAssignment.staff_id == staff.id, StaffAssignment.ended_at.is_(None))))
+    if not members:
+        return []
+    ids = [m.id for m in members]
+    linked = dict((await session.execute(
+        select(DoppiLink.user_id, DoppiLink.email).where(DoppiLink.unlinked_at.is_(None), DoppiLink.user_id.in_(ids)))).all())
+    badges = await entity.last_ids(session)
+    switching = set(await session.scalars(
+        select(EmailSwitchRequest.user_id).where(EmailSwitchRequest.decided_at.is_(None), EmailSwitchRequest.user_id.in_(ids))))
+    money = await amounts.money_for(session, settings, ids)
+    rows = [_person_row(m, roles.role_of(m, settings), linked.get(m.id), badges.get(m.id), staff, money[m.id], m.id in switching)
+            for m in members]
+    return sorted(rows, key=_attention_first)
 
 
 async def profile(session: AsyncSession, settings: Settings, target: User, viewer: User) -> dict:
@@ -536,9 +558,7 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
     other = target.id != viewer.id
     # ROLE-3: an Admin can't change another Admin or a Super Admin
     open_to_viewer = viewer_admin and (viewer_super or not other or not roles.is_admin(target, settings))
-    workers = await session.scalar(
-        select(func.count()).select_from(StaffAssignment).where(StaffAssignment.staff_id == target.id, StaffAssignment.ended_at.is_(None))
-    )
+    team = await _team_rows(session, settings, target)
     return {
         "user": {
             "id": target.id,
@@ -561,7 +581,9 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
         "account_active": await linking.account_active(session, link.email) if link else None,
         "switch_request": linking.switch_out(switch),
         "staff": person(staff),
-        "workers": int(workers or 0),
+        "workers": len(team),
+        # the workers they answer for, as rows of the Users lists
+        "team": team,
         "summary": money_out(money),
         "actions": {
             "make_staff": open_to_viewer and other and role == roles.Role.WORKER,
