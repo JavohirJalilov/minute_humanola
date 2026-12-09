@@ -104,6 +104,10 @@ TEXTS: dict[str, tuple[str, str]] = {
         "Отклонённое время не оплачивается. В приложении видны все записи и причины.",
     ),
     "⚠️ UseMinute sync failed:": ("⚠️ UseMinute bilan sinxronlash amalga oshmadi:", "⚠️ Синхронизация с UseMinute не удалась:"),
+    "⚠️ The daily database backup failed:": (
+        "⚠️ Ma'lumotlar bazasining kunlik zaxira nusxasi olinmadi:",
+        "⚠️ Не удалось сделать ежедневную резервную копию базы данных:",
+    ),
     # Excel files (PAYA-9)
     "📎 Staff table, {date}": ("📎 Xodimlar jadvali, {date}", "📎 Таблица сотрудников, {date}"),
     "📎 Statement of {name}, {date}": ("📎 {name} hisoboti, {date}", "📎 Выписка: {name}, {date}"),

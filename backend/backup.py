@@ -59,8 +59,14 @@ async def run(settings: Settings) -> Path:
     """Make a backup now, check it, and drop the ones that are too old."""
     stamp = clock.now().astimezone(settings.tz).strftime("%Y%m%d-%H%M%S")
     target = Path(settings.backup_dir) / f"doppi-{stamp}.db"
-    await asyncio.to_thread(copy, db.database_path, target)
-    await asyncio.to_thread(verify, target)
+    try:
+        await asyncio.to_thread(copy, db.database_path, target)
+        await asyncio.to_thread(verify, target)
+    except Exception:
+        # A copy that is incomplete or damaged is not a backup: don't leave it looking like one
+        for leftover in target.parent.glob(target.name + "*"):
+            leftover.unlink(missing_ok=True)
+        raise
     await asyncio.to_thread(prune, target.parent, settings.backup_keep_days)
     return target
 

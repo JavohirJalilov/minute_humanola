@@ -328,6 +328,14 @@ async def rejections(session: AsyncSession, settings: Settings) -> int:
     return told
 
 
+async def backup_failed(session: AsyncSession, settings: Settings, error: str) -> None:
+    """The daily database backup could not be made: the Super Admins get the error text (NFR-12). The
+    caller sees to it that this goes out once a day at most."""
+    for admin in await roles.super_admins(session, settings):
+        outbox.send(session, admin, t(admin.language, "⚠️ The daily database backup failed:") + "\n" + escape(error),
+                    purpose="backup.failed")
+
+
 async def sync_failed(session: AsyncSession, settings: Settings, error: str) -> None:
     """UseMinute sync failed or the UseMinute login expired: the Super Admins get the error text (EXT-11). The same
     error is not repeated more than once a day."""

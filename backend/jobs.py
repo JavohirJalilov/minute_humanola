@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 REMIND_AFTER = timedelta(hours=24)
 MAX_REMINDERS = 7
+BACKUP_RETRY = timedelta(hours=1)
 
 
 async def sync_and_notify(settings: Settings, days: int | None = None) -> doppi.Stats:
@@ -95,8 +96,22 @@ async def send_reminders(settings: Settings) -> int:
     return sent
 
 
+async def _backup_state(**changes) -> dict:
+    """What is remembered about backups (app_state "backup"), with `changes` saved into it."""
+    async with db.WriteSession() as session:
+        state = await session.get(AppState, "backup")
+        value = {**(state.value if state is not None else {}), **changes}
+        if state is None:
+            session.add(AppState(key="backup", value=value))
+        else:
+            state.value = value
+        await session.commit()
+    return value
+
+
 async def backup_if_due(settings: Settings) -> bool:
-    """One backup a day, at BACKUP_TIME."""
+    """One backup a day, at BACKUP_TIME. A backup that fails is tried again every hour until it works, and
+    the Super Admins are told about it once a day: nobody should find out on the day a backup is needed."""
     if not settings.backup_time:
         return False
     now = clock.now().astimezone(settings.tz)
@@ -105,14 +120,30 @@ async def backup_if_due(settings: Settings) -> bool:
     today = now.date().isoformat()
     async with db.WriteSession() as session:
         state = await session.get(AppState, "backup")
-        if state is not None and state.value.get("day") == today:
+        value = dict(state.value) if state is not None else {}
+        if value.get("day") == today:
             return False
+        tried = value.get("tried_at")
+        if tried and clock.now() - datetime.fromisoformat(tried) < BACKUP_RETRY:
+            return False
+        value["tried_at"] = clock.now().isoformat()
         if state is None:
-            session.add(AppState(key="backup", value={"day": today}))
+            session.add(AppState(key="backup", value=value))
         else:
-            state.value = {"day": today}
-        await session.commit()  # claimed: no other process makes today's backup
-    path = await backup.run(settings)
+            state.value = value
+        await session.commit()  # claimed: no other process makes a backup in the same hour
+    try:
+        path = await backup.run(settings)
+    except Exception as e:
+        log.exception("Database backup failed")
+        if value.get("alerted_on") != today:
+            async with db.WriteSession() as session:
+                await notify.backup_failed(session, settings, f"{type(e).__name__}: {e}"[:300])
+                await session.commit()
+            await _backup_state(alerted_on=today)
+            outbox.wake()
+        return False
+    await _backup_state(day=today, tried_at=None)
     log.info("Database backup written: %s", path.name)
     return True
 
