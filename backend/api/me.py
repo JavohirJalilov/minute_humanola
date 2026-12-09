@@ -1,5 +1,6 @@
 """Who am I, linking a UseMinute account, and My Progress (sections 5 and 7)."""
 
+import logging
 from datetime import date
 from typing import Annotated
 
@@ -14,6 +15,7 @@ from backend.models import AppState, Recording, User
 from backend.services import amounts, doppi, entity, linking, overview, registration
 
 router = APIRouter(prefix="/api", tags=["me"])
+log = logging.getLogger(__name__)
 
 
 class LanguageIn(BaseModel):
@@ -265,9 +267,10 @@ async def recording_video(recording_id: str, user: CurrentUser, session: Session
     await session.commit()  # nothing waits on the database while UseMinute answers
     try:
         files = await doppi.video(settings, recording)
-    except doppi.DoppiError as e:
-        raise AppError("video_unavailable", str(e), 502)
-    except Exception:
+    except Exception as e:
+        # The reason (an expired login, a setting to change) is for whoever runs the server, not for the
+        # worker: it goes to the log, and the UseMinute page shows admins a failed sync
+        log.warning("Video of recording %s: %s: %s", recording_id, type(e).__name__, e)
         raise AppError("video_unavailable", "UseMinute didn't answer. Please try again in a minute.", 502)
     if not files:
         raise AppError("video_missing", "UseMinute has no video for this recording", 404)

@@ -44,7 +44,11 @@ def create_app() -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # Request lines carry no personal data, but httpx would log full UseMinute URLs with the login key
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    app = FastAPI(title="UseMinute payments backend", version="1.0.0", lifespan=lifespan)
+    # The API's own documentation pages (/docs, /redoc, /openapi.json) are for a developer's machine only
+    docs = get_settings().debug_auth_enabled
+    app = FastAPI(title="UseMinute payments backend", version="1.0.0", lifespan=lifespan,
+                  docs_url="/docs" if docs else None, redoc_url="/redoc" if docs else None,
+                  openapi_url="/openapi.json" if docs else None)
 
     @app.exception_handler(AppError)
     async def app_error(_: Request, exc: AppError):
@@ -55,6 +59,15 @@ def create_app() -> FastAPI:
         # Never echo what was sent: it may be a name, a phone number or a code (NFR-3)
         fields = sorted({str(e["loc"][-1]) for e in exc.errors()})
         detail = {"code": "invalid_request", "message": "Check what you entered and try again", "params": {"fields": fields}}
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(OverflowError)
+    async def number_too_large(_: Request, exc: OverflowError):
+        # An id like 10**30 is a whole number to Python but more than the database can hold: refused like
+        # any other wrong input. Any other overflow is a bug and stays one
+        if "SQLite INTEGER" not in str(exc):
+            raise exc
+        detail = {"code": "invalid_request", "message": "Check what you entered and try again", "params": {"fields": []}}
         return JSONResponse({"detail": detail}, status_code=422)
 
     @app.middleware("http")

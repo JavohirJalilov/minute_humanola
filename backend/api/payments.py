@@ -3,7 +3,7 @@
 from datetime import date
 
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from backend.deps import AdminUser, CurrentUser, SessionDep, SettingsDep, StaffUser, visible_user
 from backend.errors import AppError
@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api", tags=["payments"])
 
 class PaymentIn(BaseModel):
     worker_id: int
-    amount: int
+    amount: StrictInt  # a whole number as such: `true` or "7" is refused, not read as money
     paid_on: date | None = None  # today by default
     note: str = Field("", max_length=500)
     client_key: str | None = Field(None, max_length=64)
@@ -25,7 +25,7 @@ class PaymentIn(BaseModel):
 
 class FundingIn(BaseModel):
     staff_id: int
-    amount: int
+    amount: StrictInt
     paid_on: date | None = None
     note: str = Field("", max_length=500)
     client_key: str | None = Field(None, max_length=64)

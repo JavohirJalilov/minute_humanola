@@ -270,19 +270,19 @@ def access_changed(session: AsyncSession, settings: Settings, user: User) -> Non
         outbox.send(session, user, t(lang, "✅ Your access has been restored."), app_buttons(settings, lang), purpose="user.unblocked")
 
 
-async def rate_changed(session: AsyncSession, settings: Settings, affected: dict[int, int | None], start_date: date) -> None:
-    """SET-11: the new rate and its start date, to the workers it affects."""
+async def rate_changed(session: AsyncSession, settings: Settings, affected: dict[int, tuple[date, int | None]]) -> None:
+    """SET-11: the new rate and the day it starts for them, to the workers it affects."""
     if not affected:
         return
     for user in await session.scalars(select(User).where(User.is_blocked.is_(False))):
         if user.id not in affected:
             continue
-        lang, amount = user.language, affected[user.id]
+        lang, (since, amount) = user.language, affected[user.id]
         if amount is None:
-            text = t(lang, "ℹ️ From {date} no pay rate is set for you. Ask an administrator.", date=formats.day(start_date))
+            text = t(lang, "ℹ️ From {date} no pay rate is set for you. Ask an administrator.", date=formats.day(since))
         else:
             text = t(lang, "ℹ️ Your pay rate from {date}: <b>{amount}</b> per hour of accepted recording.",
-                     date=formats.day(start_date), amount=formats.money(amount, lang))
+                     date=formats.day(since), amount=formats.money(amount, lang))
         outbox.send(session, user, text, purpose="rate.changed")
 
 

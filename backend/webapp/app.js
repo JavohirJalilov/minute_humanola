@@ -28,7 +28,7 @@
     let text = App.lang === "en" ? key : (table[key] || key);
     if (params) text = text.replace(/\{(\w+)\}/g, (m, k) => (params[k] !== undefined && params[k] !== null ? params[k] : m));
     // English plurals: "1 workers" → "1 worker" (Uzbek and Russian texts are written to need no plural)
-    if (App.lang === "en") text = text.replace(/(^|[^\d\s ])(\s*)1 (worker|phone|payment|recording|line|staff)s\b/g, "$1$21 $3");
+    if (App.lang === "en") text = text.replace(/(^|[^\d\s ])(\s*)1 (worker|phone|payment|recording|line|staff|video)s\b/g, "$1$21 $3");
     return text;
   };
   const t = App.t;
@@ -180,17 +180,18 @@
   App.post = (path, body) => App.api("POST", path, body === undefined ? {} : body);
 
   // A Unique ID login lasts an hour (backend entity.SESSION). When it runs out, back to the ID form.
-  App.watchSession = function () {
+  App.watchSession = function (wait) {
     clearTimeout(App._sessionTimer);
     const end = App.me && App.me.mode === "entity" ? Date.parse(App.me.entity_expires_at || "") : NaN;
-    if (!isNaN(end)) App._sessionTimer = setTimeout(App.sessionEnded, Math.max(0, end - Date.now()) + 1000);
+    if (!isNaN(end)) App._sessionTimer = setTimeout(App.sessionEnded, Math.max(wait || 0, end - Date.now()) + 1000);
   };
   App.sessionEnded = async function () {
     if (App._ending) return;
     App._ending = true;
     try {
       App.me = await App.get("/me");
-      if (App.me.mode === "entity") return App.watchSession(); // the phone's clock ran ahead
+      // The phone's clock runs ahead of the server's: look again in half a minute, not every second
+      if (App.me.mode === "entity") return App.watchSession(30000);
       clearTimeout(App._sessionTimer);
       App.cache.mode = "entity";
       const sheet = document.querySelector("#sheet-root [data-close]");

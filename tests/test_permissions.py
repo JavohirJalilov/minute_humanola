@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from backend import db
-from backend.models import AWAITING, User
+from backend.models import AWAITING, Rate, Transfer, User
 from tests.conftest import add_code, add_rate, add_recording, add_user, assign, auth, fund, link, pay
 
 ROLES = ("worker", "staff", "admin", "super")
@@ -293,6 +293,45 @@ async def test_a_worker_sees_only_their_own_data(client, team):
 
 
 async def test_requests_without_valid_telegram_data_are_refused(client, team):
-    for headers in ({}, {"Authorization": "tma garbage"}, {"Authorization": "Bearer x"}, {"X-Debug-User-Id": "1"}):
+    other_alphabet = "tma auth_date=1&user=%7B%7D&hash=%D1%85%D0%B5%D1%88"  # a "signature" in Cyrillic: wrong, not a crash
+    for headers in ({}, {"Authorization": "tma garbage"}, {"Authorization": "Bearer x"}, {"X-Debug-User-Id": "1"},
+                    {"Authorization": other_alphabet}):
         for path in ("/api/me", "/api/users", "/api/settings", "/api/admin/staff", "/api/staff/workers", "/api/payments/me"):
             assert (await client.get(path, headers=headers)).status_code == 401, (headers, path)
+
+
+async def test_a_number_too_large_for_the_database_is_refused_like_any_wrong_input(client, team):
+    huge = 10**30
+    tries = [
+        ("GET", f"/api/users/{huge}", None, team.admin),
+        ("GET", f"/api/recordings/days?user_id={huge}", None, team.admin),
+        ("POST", f"/api/users/{huge}/role", {"role": "staff"}, team.admin),
+        ("POST", f"/api/users/{team.ali.id}/staff", {"staff_id": huge}, team.admin),
+        ("POST", f"/api/users/{team.staff.id}/role", {"role": "worker", "move_workers_to": huge}, team.admin),
+        ("POST", "/api/settings/rates", {"scope": "worker", "user_id": huge, "amount": 20_000}, team.admin),
+        ("POST", "/api/settings/invite-codes", {"staff_id": huge}, team.admin),
+        ("POST", "/api/payments", {"worker_id": huge, "amount": 1_000}, team.staff),
+        ("POST", "/api/fundings", {"staff_id": huge, "amount": 1_000}, team.admin),
+    ]
+    for method, path, body, who in tries:
+        r = await client.request(method, path, json=body, headers=auth(who))
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_request", (method, path, r.status_code, r.text)
+    assert (await client.get("/api/me", headers=auth(team.admin))).status_code == 200  # and the app carries on
+
+
+async def test_an_amount_must_be_a_whole_number_as_such(client, team):
+    """`true` is not 1 so'm and "7" is not 7: a client that sends such a thing has a bug, and money is not guessed."""
+    await fund(team.admin, team.staff, 500_000)
+    for amount in (True, "7", 7.5):
+        for path, body, who in (("/api/payments", {"worker_id": team.ali.id, "confirm_advance": True}, team.staff),
+                                ("/api/fundings", {"staff_id": team.staff.id}, team.admin),
+                                ("/api/settings/rates", {}, team.admin)):
+            r = await client.post(path, json={**body, "amount": amount}, headers=auth(who))
+            assert r.status_code == 422, (path, amount, r.status_code, r.text)
+    async with db.ReadSession() as s:
+        assert len(list(await s.scalars(select(Transfer)))) == 1 and list(await s.scalars(select(Rate))) == []
+
+
+async def test_the_api_documentation_pages_are_not_public(client):
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert (await client.get(path)).status_code == 404, path

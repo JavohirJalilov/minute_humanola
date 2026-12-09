@@ -28,6 +28,10 @@ def copy(source: Path, target: Path) -> None:
     dst = sqlite3.connect(target)
     try:
         src.backup(dst)
+        # The copy takes over the database's write-ahead mode, and every later look at it would leave
+        # `-wal` and `-shm` files beside it. A backup is one file: the app turns the mode on again when a
+        # restored copy is opened
+        dst.execute("PRAGMA journal_mode=DELETE")
     finally:
         dst.close()
         src.close()
@@ -52,6 +56,11 @@ def prune(directory: Path, keep_days: int) -> int:
         if f.stat().st_mtime < limit:
             f.unlink()
             removed += 1
+    # Left beside older backups by the check: not part of a backup (the `-wal` ones are empty)
+    for pattern in ("doppi-*.db-shm", "doppi-*.db-wal"):
+        for f in directory.glob(pattern):
+            if pattern.endswith("shm") or f.stat().st_size == 0:
+                f.unlink()
     return removed
 
 

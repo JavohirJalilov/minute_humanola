@@ -102,6 +102,17 @@ async def test_wrong_unknown_and_taken_ids(client, team, report):
     assert r.json()["detail"]["code"] == "entity_linked"
 
 
+async def test_an_admin_cannot_end_another_admins_unique_id_login(client, team, report):
+    report["888"] = {"first_day": TODAY.isoformat(), "days": []}
+    assert (await login(client, team.admin2, "888")).status_code == 200
+    profile = (await client.get(f"/api/users/{team.admin2.id}", headers=auth(team.admin))).json()
+    assert profile["actions"]["entity_logout"] is False  # the button isn't there ...
+    r = await client.post(f"/api/users/{team.admin2.id}/entity-logout", headers=auth(team.admin))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "admin_protected"  # ... and neither is the way around it (ROLE-3)
+    assert (await client.get("/api/me", headers=auth(team.admin2))).json()["mode"] == "entity"
+    assert (await client.post(f"/api/users/{team.admin2.id}/entity-logout", headers=auth(team.boss))).status_code == 200
+
+
 async def test_five_wrong_ids_lock_the_form_for_a_while(client, team, report):
     """IDs are short numbers: nobody may try them one after another until one works."""
     for pid in ("777", "778"):

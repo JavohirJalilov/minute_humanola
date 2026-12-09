@@ -348,7 +348,6 @@
     ["Company rate", "Kompaniya stavkasi", "Ставка компании"],
     ["New rate", "Yangi stavka", "Новая ставка"],
     ["{currency} per hour", "soatiga {currency}", "{currency} в час"],
-    ["since {date}", "{date} dan beri", "с {date}"],
     ["from {date}", "{date} dan", "с {date}"],
     ["No rate is set yet, so money amounts show as not available.", "Stavka hali belgilanmagan, shuning uchun summalar ko'rsatilmaydi.", "Ставка ещё не задана, поэтому суммы не показываются."],
     ["Planned", "Rejalashtirilgan", "Запланировано"],

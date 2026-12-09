@@ -5,7 +5,7 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import select
 
 from backend import jobs
@@ -61,7 +61,7 @@ class CodePatch(BaseModel):
 class RateIn(BaseModel):
     scope: str = "company"
     user_id: int | None = None
-    amount: int | None = None
+    amount: StrictInt | None = None
     start_date: date | None = None  # today by default
 
 
@@ -128,9 +128,10 @@ async def decide_switch(user_id: int, body: DecisionIn, user: AdminUser, session
 
 
 @router.post("/users/{user_id}/entity-logout")
-async def entity_logout(user_id: int, user: AdminUser, session: SessionDep) -> dict:
+async def entity_logout(user_id: int, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
     """Free a company worker's Unique ID, e.g. when someone else logged in with it by mistake."""
     target = await people.get_user(session, user_id)
+    people.guard_target(user, target, settings)  # ROLE-3, as the profile page shows it
     await entity.logout(session, target, actor=user)
     return {"ok": True}
 

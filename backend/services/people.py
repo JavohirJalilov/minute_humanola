@@ -29,7 +29,7 @@ def require_admin(actor: User, settings: Settings) -> None:
         raise forbidden("Admins only", "admins_only")
 
 
-def _guard_target(actor: User, target: User, settings: Settings) -> None:
+def guard_target(actor: User, target: User, settings: Settings) -> None:
     """ROLE-3: an Admin cannot change, block or demote another Admin or a Super Admin."""
     if target.id == actor.id or roles.is_super_admin(actor, settings):
         return
@@ -64,7 +64,7 @@ async def assign_staff(session: AsyncSession, settings: Settings, actor: User, w
     """Set, change or clear the staff member responsible for paying a worker (USR-10). History is kept:
     payments already made stay with the staff member who made them (USR-13). Returns (old, new). Commits."""
     require_admin(actor, settings)
-    _guard_target(actor, worker, settings)
+    guard_target(actor, worker, settings)
     staff = None
     if staff_id is not None:
         if staff_id == worker.id:
@@ -113,7 +113,7 @@ async def set_role(session: AsyncSession, settings: Settings, actor: User, targe
         raise forbidden("You can't change your own role", "own_role")  # ROLE-2
     if roles.is_super_admin(target, settings):
         raise forbidden("A Super Admin's role is set in the server configuration", "super_admin_fixed")
-    _guard_target(actor, target, settings)
+    guard_target(actor, target, settings)
     needed = TRANSITIONS.get((Role(target.role), Role(new_role))) if new_role in roles.STORED_ROLES else None
     if needed is None:
         raise AppError("role_change_invalid", "This role change is not possible")
@@ -164,7 +164,7 @@ async def set_blocked(session: AsyncSession, settings: Settings, actor: User, ta
         raise forbidden("You can't block yourself", "own_block")  # ROLE-2
     if roles.is_super_admin(target, settings):
         raise forbidden("A Super Admin can't be blocked", "super_admin_fixed")
-    _guard_target(actor, target, settings)
+    guard_target(actor, target, settings)
     if target.is_blocked == blocked:
         return False
     target.is_blocked = blocked
@@ -204,7 +204,7 @@ async def unlink(session: AsyncSession, settings: Settings, actor: User, target:
     stay in their earnings (LNK-14, a replaced account); without, they leave (linked to the wrong person).
     Returns the email. Commits."""
     require_admin(actor, settings)
-    _guard_target(actor, target, settings)
+    guard_target(actor, target, settings)
     link = await session.scalar(select(DoppiLink).where(DoppiLink.user_id == target.id, DoppiLink.unlinked_at.is_(None)))
     if link is None:
         raise AppError("not_linked", "This person has no UseMinute email linked", 409)
@@ -219,7 +219,7 @@ async def decide_switch(session: AsyncSession, settings: Settings, actor: User, 
     """Answer a worker's request to log out of their UseMinute email. Approved: the email is unlinked with
     its recordings kept, and the worker goes straight to entering a new email. Returns the outcome. Commits."""
     require_admin(actor, settings)
-    _guard_target(actor, target, settings)
+    guard_target(actor, target, settings)
     request = await linking.open_switch(session, target.id)
     if request is None:
         raise AppError("switch_not_found", "There is no request waiting", 409)

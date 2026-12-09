@@ -37,7 +37,7 @@ def validate_init_data(init_data: str, bot_token: str, max_age: int) -> Telegram
     check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
     secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, received):
+    if not hmac.compare_digest(expected.encode(), received.encode()):  # as bytes: text with other alphabets can't be compared
         raise InitDataError("Open this app from the Telegram bot")
     try:
         auth_date = int(pairs.get("auth_date", "0"))

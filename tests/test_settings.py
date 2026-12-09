@@ -5,8 +5,8 @@ from datetime import date, timedelta
 import pytest
 from sqlalchemy import select
 
-from backend import db
-from backend.models import InviteCode, Rate
+from backend import clock, db
+from backend.models import InviteCode, Rate, StaffAssignment
 from tests.conftest import add_code, add_rate, add_recording, add_user, assign, auth, link, outbox_rows
 
 CAM = "cam-01@example.com"
@@ -170,6 +170,39 @@ async def test_a_rate_change_is_announced_to_the_workers_it_affects(client, team
     # saving the same amount again changes nobody's rate, so nobody is told
     r = await client.post("/api/settings/rates", json={"amount": 20_000, "start_date": today}, headers=auth(team.admin))
     assert r.json()["affected"] == 0 and len(await outbox_rows("rate.changed")) == 3
+
+
+async def test_a_worker_whose_rate_changes_later_than_the_start_date_is_told_too(client, team, settings):
+    """Bek moved to Staff Two's team five days ago. A rate for that team from ten days ago changes his pay
+    from the day he joined, not from the rate's first day, and he hears about it with that date."""
+    today = settings.today()
+    await add_rate(20_000)
+    await link(team.bek, "cam-02@example.com")
+    moved = clock.now() - timedelta(days=5)
+    async with db.WriteSession() as s:
+        s.add(StaffAssignment(worker_id=team.bek.id, staff_id=team.staff.id, started_at=moved - timedelta(days=30), ended_at=moved, source="admin"))
+        s.add(StaffAssignment(worker_id=team.bek.id, staff_id=team.staff2.id, started_at=moved, source="admin"))
+        await s.commit()
+    await add_recording("cam-02@example.com", 60, day=today - timedelta(days=7))  # with the old team: 20 000
+    await add_recording("cam-02@example.com", 60, day=today - timedelta(days=1))  # with Staff Two
+    assert (await client.get("/api/payments/me", headers=auth(team.bek))).json()["summary"]["earned"] == 40_000
+
+    r = await client.post("/api/settings/rates", headers=auth(team.admin), json={
+        "scope": "staff", "user_id": team.staff2.id, "amount": 50_000, "start_date": (today - timedelta(days=10)).isoformat()})
+    assert r.status_code == 200 and r.json()["affected"] == 1
+    assert (await client.get("/api/payments/me", headers=auth(team.bek))).json()["summary"]["earned"] == 70_000
+    (told,) = await outbox_rows("rate.changed")
+    joined = moved.astimezone(settings.tz).date()
+    assert told.chat_id == team.bek.telegram_id and "50\xa0000" in told.text and joined.strftime("%d/%m/%Y") in told.text
+
+    # his own rate, ending next week: from then on the team's rate is his again, and that is what he is told
+    ends = today + timedelta(days=7)
+    await client.post("/api/settings/rates", headers=auth(team.admin), json={"scope": "worker", "user_id": team.bek.id, "amount": 30_000})
+    await client.post("/api/settings/rates", headers=auth(team.admin), json={"scope": "worker", "user_id": team.bek.id, "amount": None, "start_date": ends.isoformat()})
+    r = await client.post("/api/settings/rates", headers=auth(team.admin), json={"scope": "staff", "user_id": team.staff2.id, "amount": 60_000})
+    assert r.json()["affected"] == 1  # nothing changes for him today, but it does from next week
+    last = (await outbox_rows("rate.changed"))[-1]
+    assert last.chat_id == team.bek.telegram_id and "60\xa0000" in last.text and ends.strftime("%d/%m/%Y") in last.text
 
 
 # ---- the UseMinute connection and the change history

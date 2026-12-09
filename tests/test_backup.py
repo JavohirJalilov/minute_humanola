@@ -18,9 +18,17 @@ async def test_one_backup_a_day_and_it_holds_the_data(team, settings, tmp_path, 
     assert await jobs.backup_if_due(settings) is True
     (file,) = folder.glob("doppi-*.db")
     assert backup.verify(file)["users"] == 8  # opens like a restore would, with everyone in it
+    assert backups_in(folder) == [file]  # one file is the whole backup: checking it leaves nothing beside it
     assert await jobs.backup_if_due(settings) is False  # one a day
+
+    # what the check used to leave beside older backups is cleared away; a -wal with something in it is not
+    (folder / "doppi-20260101-033000.db-shm").write_bytes(b"x" * 64)
+    (folder / "doppi-20260101-033000.db-wal").write_bytes(b"")
+    (folder / "doppi-20260102-033000.db-wal").write_bytes(b"frames")
     clock.shift(timedelta(days=1))
     assert await jobs.backup_if_due(settings) is True
+    names = [f.name for f in backups_in(folder)]
+    assert len(names) == 3 and "doppi-20260102-033000.db-wal" in names and not any(n.endswith("-shm") for n in names)
     assert len(list(folder.glob("doppi-*.db"))) == 2
 
 

@@ -170,6 +170,19 @@ async def test_the_worker_their_staff_member_and_admins_can_watch_a_video(client
     assert (await client.get(f"/api/recordings/{rid}/video", params={"user_id": team.ali.id}, headers=auth(team.staff2))).status_code == 403
 
 
+async def test_a_worker_is_not_told_about_the_server_when_a_video_cannot_be_fetched(client, remote, team, monkeypatch):
+    rid = await add_recording("cam-01@example.com", 10, "rejected")
+
+    async def expired(http, settings):
+        raise doppi.LoginRefused("The UseMinute login has expired: put a new DOPPI_REFRESH_TOKEN in the server configuration and restart")
+
+    monkeypatch.setattr(doppi, "_token", expired)
+    r = await client.get(f"/api/recordings/{rid}/video", headers=auth(team.ali))
+    assert r.status_code == 502 and r.json()["detail"]["code"] == "video_unavailable"
+    # a text the app can show in the worker's language, with nothing about tokens or the configuration
+    assert r.json()["detail"]["message"] == "UseMinute didn't answer. Please try again in a minute."
+
+
 async def test_a_recording_without_videos_says_so(client, remote, team):
     rid = await add_recording("cam-01@example.com", 10, "rejected")
     r = await client.get(f"/api/recordings/{rid}/video", headers=auth(team.ali))

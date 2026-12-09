@@ -694,7 +694,8 @@
     }
     const col = Math.max(0, ["en", "uz", "ru"].indexOf(App.lang)), seen = new Set();
     return lines.map((line) => {
-      const key = line.split(":")[0].trim().toLowerCase(), known = (window.REJECT_REASONS || {})[key];
+      const key = line.split(":")[0].trim().toLowerCase(), table = window.REJECT_REASONS || {};
+      const known = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
       if (seen.has(known ? key : line)) return "";
       seen.add(known ? key : line);
       if (!known) return `<span class="why">${esc(line)}</span>`;

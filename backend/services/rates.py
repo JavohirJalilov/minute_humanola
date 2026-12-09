@@ -24,8 +24,23 @@ SCOPES = (SCOPE_COMPANY, SCOPE_STAFF, SCOPE_WORKER)
 @dataclass
 class RateChange:
     rate: Rate
-    # worker id → their rate from the start date on (None: no rate): only workers whose rate changed (SET-11)
-    affected: dict[int, int | None]
+    # worker id → (the first day their rate is different, their rate from that day; None: no rate):
+    # only workers whose rate changed (SET-11)
+    affected: dict[int, tuple[date, int | None]]
+
+
+def _first_change(before: amounts.RateBook, after: amounts.RateBook, worker_id: int, start: date) -> tuple[date, int | None] | None:
+    """The first day from `start` on which the worker's rate differs between the two books. Usually that is
+    `start` itself; it is later for a worker who joined the staff member's team after it, or whose own
+    rate ends after it."""
+    days = {start}
+    for book in (before, after):
+        days.update(s.start for s in book.segments(worker_id) if s.start > start)  # a rate only changes on these days
+    for day in sorted(days):
+        rate = after.rate_on(worker_id, day)
+        if before.rate_on(worker_id, day) != rate:
+            return day, rate
+    return None
 
 
 async def _linked_workers(session: AsyncSession) -> list[int]:
@@ -63,10 +78,10 @@ async def add(session: AsyncSession, settings: Settings, actor: User, *, scope: 
     session.add(rate)
     await session.flush()
     after = await amounts.RateBook.load(session, settings.tz, workers)
-    affected = {w: after.rate_on(w, start_date) for w in workers if before.rate_on(w, start_date) != after.rate_on(w, start_date)}
+    affected = {w: change for w in workers if (change := _first_change(before, after, w, start_date)) is not None}
     audit.record(session, actor.id, "settings.rate.added", target_user_id=user_id, entity="rate", entity_id=rate.id,
                  scope=scope, amount=amount, start_date=start_date)
-    await notify.rate_changed(session, settings, affected, start_date)  # SET-11
+    await notify.rate_changed(session, settings, affected)  # SET-11
     await session.commit()
     return RateChange(rate, affected)
 
