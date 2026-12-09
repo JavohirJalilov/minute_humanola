@@ -37,7 +37,8 @@ async def test_start_phone_app_name_number_registers_a_worker(chat, client):
     assert "Which phone" in which["text"] and "inline_keyboard" in which["reply_markup"]
     assert [(b["text"], b["callback_data"]) for b in buttons_of(which)] == [
         ("iPhone 12 or newer", "dev:iphone"), ("Pixel 6 or newer", "dev:pixel"), ("Galaxy S21 or newer", "dev:galaxy"),
-        ("Other phone", "dev:other")]
+        ("Company worker", "dev:company"), ("Other phone", "dev:other")]
+    assert "choose “Company worker”" in which["text"]
     assert all(len(row) == 1 for row in which["reply_markup"]["inline_keyboard"])  # one under another
 
     # then the Minute Data app, from the store of that phone, and a button to say it is installed
@@ -247,6 +248,23 @@ async def test_another_phone_cannot_register(chat):
     assert "Minute Data" in chat.telegram.last(7)["text"]
 
 
+async def test_a_company_worker_registers_whatever_their_own_phone(chat):
+    """They record with a camera or phone the company hands them: no phone model to pass, no app to install."""
+    await chat.say(7, "/start", **PROFILE)
+    await chat.tap(7, "dev:other", **PROFILE)  # an older phone of their own: refused ...
+    assert "cannot proceed" in chat.telegram.last(7)["text"]
+    await chat.tap(7, "dev:company", **PROFILE)  # ... but that is not what they record with
+    question = chat.telegram.last(7)
+    assert "first and last name" in question["text"] and [b["text"] for b in buttons_of(question)] == ["Aziz Karimov"]
+    assert not any("Minute Data" in text for text in chat.telegram.texts(7))  # the app was never brought up
+    await chat.say(7, "Aziz Karimov", **PROFILE)
+    await chat.share_contact(7, "998901234567", **PROFILE)
+    assert "You are registered, Aziz Karimov" in chat.telegram.messages(7)[-2]["text"]
+    async with db.ReadSession() as s:
+        entry = await s.scalar(select(AuditLog).where(AuditLog.action == "user.registered"))
+    assert (await the_user(7)).role == "worker" and entry.details == {"phone_verified": True, "device": "company"}
+
+
 async def test_the_name_is_not_asked_before_the_app_is_installed(chat):
     await chat.say(7, "/start", **PROFILE)
     await chat.tap(7, "dev:iphone", **PROFILE)
@@ -268,22 +286,23 @@ async def test_the_name_is_not_asked_before_the_app_is_installed(chat):
 
 async def test_a_button_of_the_registration_does_nothing_to_a_registered_person(chat):
     await add_user(7, "Aziz Karimov")
-    for data in ("dev:other", "dev:iphone", "inst:iphone"):
+    for data in ("dev:other", "dev:iphone", "dev:company", "inst:iphone"):
         await chat.tap(7, data, **PROFILE)
         last = chat.telegram.last(7)
         assert "Hello, Aziz Karimov" in last["text"] and buttons_of(last)[0]["web_app"]
 
 
-@pytest.mark.parametrize("language, which, refusal, app, name", [
-    ("ru", "Какой у вас телефон", "К сожалению", "Minute Data", "имя и фамилию"),
-    ("uz", "Telefoningiz qaysi", "Afsuski", "Minute Data", "ism va familiyangizni"),
+@pytest.mark.parametrize("language, which, company, refusal, app, name", [
+    ("ru", "Какой у вас телефон", "Сотрудник компании", "К сожалению", "Minute Data", "имя и фамилию"),
+    ("uz", "Telefoningiz qaysi", "Kompaniya xodimi", "Afsuski", "Minute Data", "ism va familiyangizni"),
 ])
-async def test_the_new_steps_speak_uzbek_and_russian(chat, language, which, refusal, app, name):
+async def test_the_new_steps_speak_uzbek_and_russian(chat, language, which, company, refusal, app, name):
     person = {"first_name": "Aziz", "last_name": "Karimov", "language_code": language}
     await chat.say(7, "/start", **person)
     question = chat.telegram.last(7)
-    assert which in question["text"]
-    assert all("or newer" not in b["text"] and b["text"] != "Other phone" for b in buttons_of(question))
+    assert which in question["text"] and f"«{company}»" in question["text"]  # the hint names the button as it is written
+    assert company in [b["text"] for b in buttons_of(question)]
+    assert all("or newer" not in b["text"] and b["text"] not in ("Other phone", "Company worker") for b in buttons_of(question))
     await chat.tap(7, "dev:other", **person)
     assert refusal in chat.telegram.last(7)["text"]
     await chat.tap(7, "dev:galaxy", **person)

@@ -68,8 +68,9 @@ async def phone_must_be_free(session: AsyncSession, phone: str, telegram_id: int
         raise AppError("phone_taken", TAKEN, 409)
 
 
-# The phones a person can say they have when they register in the bot (bot/handlers.py DEVICES)
-DEVICES = ("iphone", "pixel", "galaxy")
+# What a person can say when they register in the bot: the phone they have, or that they are a company
+# worker and record with the company's (bot/handlers.py DEVICES and COMPANY)
+DEVICES = ("iphone", "pixel", "galaxy", "company")
 
 
 async def register(

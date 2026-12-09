@@ -4,7 +4,7 @@ answering a transfer with the buttons under a message (PAY-2).
 The steps of a conversation live in `context.user_data`:
     step      "device" | "install" | "name" | "phone" (registration), "decline" (typing a decline reason)
     lang      the language to speak
-    device    the phone chosen in the device step: a key of DEVICES
+    device    the answer of the device step: a key of DEVICES, or COMPANY
     name      the name accepted in the name step
     transfer  the transfer being declined
 """
@@ -33,6 +33,9 @@ UNAVAILABLE = "The service is temporarily unavailable. Please try again in a min
 # The phones the Minute Data app records on, as the person is asked about theirs. Nobody else can register.
 DEVICES = {"iphone": "iPhone 12 or newer", "pixel": "Pixel 6 or newer", "galaxy": "Galaxy S21 or newer"}
 OTHER_DEVICE = "Other phone"
+# A company worker records with a camera or phone the company hands them (and logs in to the app with the
+# Unique ID on their badge): their own phone doesn't matter, and it needs no Minute Data app
+COMPANY, COMPANY_WORKER = "company", "Company worker"
 # Where each of them gets the Minute Data app
 APP_STORE = "https://apps.apple.com/us/app/minute-data/id6760918280"
 GOOGLE_PLAY = "https://play.google.com/store/apps/details?id=com.bakerdata.minute&hl=en"
@@ -66,6 +69,7 @@ def language_buttons() -> InlineKeyboardMarkup:
 
 def device_buttons(lang: str) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(t(lang, label), callback_data=f"dev:{key}")] for key, label in DEVICES.items()]
+    rows.append([InlineKeyboardButton(t(lang, COMPANY_WORKER), callback_data=f"dev:{COMPANY}")])
     return InlineKeyboardMarkup([*rows, [InlineKeyboardButton(t(lang, OTHER_DEVICE), callback_data="dev:other")]])
 
 
@@ -85,9 +89,11 @@ def phone_keyboard(lang: str) -> ReplyKeyboardMarkup:
 
 
 async def _ask_device(update: Update, context: Context) -> None:
-    """Step 1: which phone they have. Answered with a button."""
+    """Step 1: which phone they have, or that they record with the company's. Answered with a button."""
     lang = _lang(update, context)
-    await update.effective_chat.send_message(t(lang, "📱 Which phone do you have?"), reply_markup=device_buttons(lang))
+    text = t(lang, "📱 Which phone do you have?") + "\n\n" + t(
+        lang, "If the company gives you a camera or phone to record with, choose “{button}”.", button=t(lang, COMPANY_WORKER))
+    await update.effective_chat.send_message(text, reply_markup=device_buttons(lang))
 
 
 async def _ask_install(update: Update, context: Context) -> None:
@@ -165,8 +171,8 @@ async def start(update: Update, context: Context) -> None:
 
 
 async def on_device(update: Update, context: Context) -> None:
-    """A phone button (step 1). One of the listed phones goes on to the Minute Data app; any other phone
-    can't register."""
+    """A button of step 1. One of the listed phones goes on to the Minute Data app, a company worker
+    straight to the name; any other phone can't register."""
     query, tg = update.callback_query, update.effective_user
     choice = query.data.split(":", 1)[1]
     info = await _backend(context).lookup(tg.id, tg.username)
@@ -176,6 +182,10 @@ async def on_device(update: Update, context: Context) -> None:
         return
     lang = context.user_data["lang"] = _lang(update, context)
     context.user_data.pop("name", None)
+    if choice == COMPANY:
+        context.user_data.update(step="name", device=COMPANY)
+        await _ask_name(update, context)
+        return
     if choice not in DEVICES:
         # still at this step: the buttons stay, for someone who tapped the wrong one
         context.user_data["step"] = "device"

@@ -24,6 +24,11 @@ TEXTS: dict[str, tuple[str, str]] = {
     "Pixel 6 or newer": ("Pixel 6 yoki undan yangi", "Pixel 6 или новее"),
     "Galaxy S21 or newer": ("Galaxy S21 yoki undan yangi", "Galaxy S21 или новее"),
     "Other phone": ("Boshqa telefon", "Другой телефон"),
+    "Company worker": ("Kompaniya xodimi", "Сотрудник компании"),
+    "If the company gives you a camera or phone to record with, choose “{button}”.": (
+        "Agar yozib olish uchun kamera yoki telefonni sizga kompaniya bersa, «{button}»ni tanlang.",
+        "Если камеру или телефон для записи вам выдаёт компания, выберите «{button}».",
+    ),
     "Unfortunately, you cannot proceed with your current phone.": (
         "Afsuski, hozirgi telefoningiz bilan davom eta olmaysiz.",
         "К сожалению, с вашим нынешним телефоном продолжить нельзя.",
