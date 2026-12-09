@@ -235,11 +235,14 @@ async def progress(
 async def recording_days(
     user: CurrentUser, session: SessionDep, settings: SettingsDep,
     email: str | None = None, start: date | None = None, end: date | None = None, user_id: int | None = None,
+    status: str | None = None,
     offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 30,
 ) -> dict:
-    """A phone's recording days, newest first, each split into accepted, pending and rejected."""
+    """A phone's recording days, newest first, each split into accepted, pending and rejected. With
+    `status`, only the days that have a recording of that status."""
     target = await visible_user(session, settings, user, user_id)
-    return await overview.recording_days(session, settings, target, email=email, start=start, end=end, limit=limit, offset=offset)
+    return await overview.recording_days(session, settings, target, email=email, start=start, end=end, status=status,
+                                         limit=limit, offset=offset)
 
 
 @router.get("/recordings")

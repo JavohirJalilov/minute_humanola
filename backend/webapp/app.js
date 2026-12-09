@@ -442,7 +442,13 @@
         return lang;
       },
     });
-    if (choice) { App.setLang(choice); if (App.me) App.me.user.language = choice; await App.refresh(); }
+    if (!choice) return;
+    App.setLang(choice);
+    // Without the app behind it (not registered, blocked) there is no screen to load again and nowhere to
+    // save the choice: the message itself is shown in the chosen language
+    if (!App.me) { if (App._wall) wall(App._wall); return; }
+    App.me.user.language = choice;
+    await App.refresh();
   };
 
   // ---- router
@@ -656,6 +662,7 @@
   let renderSeq = 0;
   App.render = async function (keepScroll = false) {
     const seq = ++renderSeq;
+    App.arrived = !keepScroll; // the user came to this screen just now (not: the screen they are on is loaded again)
     const { path, query } = parseHash();
     if (!path) { location.replace(App.home()); return; }
     let page = null, params = {};
@@ -718,8 +725,11 @@
     }
   }
 
+  /** A message in place of the app: opened outside Telegram, not registered, blocked. `text()` gives it in
+      the current language, so the language button can show it again in another one. */
   function wall(text) {
-    document.getElementById("app").innerHTML = header(null) + `<main><div class="wall">${App.icon("info")}<p>${esc(text)}</p></div></main>`;
+    App._wall = text;
+    document.getElementById("app").innerHTML = header(null) + `<main><div class="wall">${App.icon("info")}<p>${esc(text())}</p></div></main>`;
   }
 
   App.start = async function () {
@@ -736,13 +746,13 @@
       } catch (e) { /* not in Telegram */ }
     }
     if (!inTelegram && !debugUser()) {
-      wall(t("Open this app from the Telegram bot")); // APP-1
+      wall(() => t("Open this app from the Telegram bot")); // APP-1
       return;
     }
     try {
       App.me = await App.get("/me");
     } catch (e) {
-      wall(App.errorText(e)); // ONB-11, ROLE-6
+      wall(() => App.errorText(e)); // ONB-11, ROLE-6
       return;
     }
     App.setLang(App.me.user.language);

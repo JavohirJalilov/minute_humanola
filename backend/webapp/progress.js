@@ -59,7 +59,7 @@
   /** The phone's ID is the UseMinute email it records under (PRG-1) */
   App.phoneCard = function (p, opts = {}) {
     const money = (s) => (p[s].amount === null ? "—" : App.num(p[s].amount));
-    const href = opts.href || `#/progress/phone?email=${encodeURIComponent(p.email)}${opts.user ? "&user=" + opts.user : ""}`;
+    const href = opts.href || `#/progress/phone?email=${encodeURIComponent(p.email)}${opts.user ? "&user=" + opts.user : ""}${opts.period ? "&period=" + opts.period : ""}`;
     return `<a class="card tap" href="${esc(href)}" style="text-decoration:none">
       <div class="phone"><div class="who"><div class="tile">${App.icon("phone", "sm")}</div>
         <div class="main" style="display:flex;flex-direction:column;gap:2px;min-width:0">
@@ -229,7 +229,7 @@
       <form data-form="code" style="display:flex;flex-direction:column;gap:12px">
         <label for="d0" style="font-size:15px;font-weight:600">${esc(t("Enter the 6-digit code we emailed you"))}</label>
         <div class="digits">${[0, 1, 2, 3, 4, 5].map((i) =>
-          `<input id="d${i}" inputmode="numeric" autocomplete="${i === 0 ? "one-time-code" : "off"}" maxlength="1" aria-label="${esc(t("Digit {n}", { n: i + 1 }))}" ${s.code_active ? "" : "disabled"}>`).join("")}</div>
+          `<input id="d${i}" inputmode="numeric" autocomplete="${i === 0 ? "one-time-code" : "off"}" aria-label="${esc(t("Digit {n}", { n: i + 1 }))}" ${s.code_active ? "" : "disabled"}>`).join("")}</div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="font-size:13px" class="${s.code_active ? "muted" : "c-rej"}">${esc(s.code_active ? t("Code valid for 10 minutes") : t("This code no longer works. Ask for a new one."))}</span>
           <button type="button" class="linkbtn mono" style="font-size:13px" data-act="resend" data-at="${esc(s.resend_at)}" ${wait ? "disabled" : ""}>${esc(wait ? t("Resend in {time}", { time: clock(wait) }) : t("Resend code"))}</button>
@@ -287,19 +287,37 @@
   App.actions["see-phone"] = () => { App.cache.justLinked = null; App.render(); };
 
   function mountCode(main) {
-    const boxes = [...main.querySelectorAll(".digits input")];
+    const boxes = [...main.querySelectorAll(".digits input")], form = main.querySelector('[data-form="code"]');
+    // Several digits at once: the code pasted from the email, or the keyboard's own suggestion of it. A whole
+    // code fills every box from the first; a shorter run goes on from the box it landed in. (The boxes
+    // have no maxlength: with one, the browser cut a pasted code down to its first digit.)
+    const spread = (from, digits) => {
+      if (digits.length >= boxes.length) from = 0;
+      digits.slice(0, boxes.length - from).split("").forEach((d, k) => (boxes[from + k].value = d));
+      boxes[Math.min(from + digits.length, boxes.length - 1)].focus();
+    };
+    const send = () => {
+      if (!form || !boxes.every((b) => b.value)) return;
+      if (form.requestSubmit) form.requestSubmit();
+      else form.querySelector('button:not([type="button"])').click(); // older iPhones have no requestSubmit
+    };
     boxes.forEach((box, i) => {
       box.addEventListener("input", () => {
         const digits = box.value.replace(/\D/g, "");
-        if (digits.length > 1) { // pasted or autofilled
-          digits.slice(0, 6 - i).split("").forEach((d, k) => (boxes[i + k].value = d));
-          (boxes[Math.min(i + digits.length, 5)]).focus();
-        } else {
+        if (digits.length > 1) spread(i, digits);
+        else {
           box.value = digits;
           if (digits && boxes[i + 1]) boxes[i + 1].focus();
         }
-        if (boxes.every((b) => b.value)) main.querySelector('[data-form="code"]').requestSubmit();
+        send();
       });
+      box.addEventListener("paste", (e) => {
+        let digits = "";
+        try { digits = (e.clipboardData.getData("text") || "").replace(/\D/g, ""); } catch (ex) { return; } // the browser pastes, "input" takes over
+        e.preventDefault(); // whatever else was copied (spaces, words around the code) doesn't go into the box
+        if (digits) { spread(i, digits); send(); }
+      });
+      box.addEventListener("focus", () => box.select()); // typing in a filled box replaces its digit
       box.addEventListener("keydown", (e) => { if (e.key === "Backspace" && !box.value && boxes[i - 1]) boxes[i - 1].focus(); });
     });
     if (boxes[0] && !boxes[0].disabled) boxes[0].focus();
@@ -675,6 +693,9 @@
     </section>`;
   }
 
+  /** The recordings page can be opened for rejected recordings only (from Payments) */
+  function onlyStatus(q) { return q.status === "rejected" ? "rejected" : undefined; }
+
   function dayBody(day) {
     const rows = App.cache.dayRows[day];
     if (!rows) return `<div class="loading" aria-busy="true"></div>`;
@@ -758,7 +779,7 @@
     if (App.cache.dayRows[day]) return;
     try {
       const q = App.query();
-      const data = await App.get("/recordings", { email: q.email, user_id: q.user, start: day, end: day, limit: 200 });
+      const data = await App.get("/recordings", { email: q.email, user_id: q.user, start: day, end: day, status: onlyStatus(q), limit: 200 });
       App.cache.dayRows[day] = data.recordings;
       if (App.cache.openDays.has(day)) body.innerHTML = dayBody(day);
     } catch (e) { App.toast(App.errorText(e)); body.innerHTML = ""; }
@@ -768,17 +789,26 @@
     section: "progress",
     back: (p, q) => (q.user ? `#/payments/worker/${q.user}` : q.from === "money" ? "#/payments/money" : "#/progress"),
     async render(p, q) {
+      // A card in Payments shows all-time figures, so its link opens the days of all time: once, on
+      // arriving. After that the period buttons decide, as everywhere
+      if (App.arrived && q.period === "all") setPeriod("all");
       currentPeriod();
-      const key = JSON.stringify([q.email, q.user, App.period.start, App.period.end]);
+      const only = onlyStatus(q);
+      const key = JSON.stringify([q.email, q.user, App.period.start, App.period.end, only]);
       {  // fresh on every visit, with every day closed
-        const data = await App.get("/recordings/days", { email: q.email, user_id: q.user, start: App.period.start, end: App.period.end, limit: 30 });
+        const data = await App.get("/recordings/days", { email: q.email, user_id: q.user, start: App.period.start, end: App.period.end, status: only, limit: 30 });
         App.cache.days = { key, days: data.days, has_more: data.has_more, synced_at: data.synced_at };
         App.cache.openDays = new Set(); // every day starts closed: the worker opens the one they want
         App.cache.dayRows = {};
       }
       const c = App.cache.days;
       let html = App.head(t("Recordings"), t("By day")) + `<p class="mono muted ellipsis" style="font-size:13px;margin:-6px 0 0">${esc(q.email || "")}</p>` + App.periodChips();
-      html += c.days.length ? c.days.map(dayCard).join("") : App.empty(t("No recordings in this period."));
+      if (only) { // "See rejected recordings and reasons": the days with a rejection, and in each only those
+        const all = Object.entries(q).filter(([k, v]) => k !== "status" && k !== "period" && v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+        html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px">${App.chip(t("Rejected recordings only"), "bad")}
+          <a class="linkbtn" style="font-size:13px;text-decoration:underline" href="#/progress/phone?${esc(all)}">${esc(t("Show all recordings"))}</a></div>`;
+      }
+      html += c.days.length ? c.days.map(dayCard).join("") : App.empty(only ? t("No rejected recordings in this period.") : t("No recordings in this period."));
       if (c.has_more) html += `<button class="btn ghost" data-act="more-days">${esc(t("Show more"))}</button>`;
       html += App.note(t("Review statuses can change after every sync.") + " " + App.synced(c.synced_at));
       return html;
@@ -788,7 +818,7 @@
     el.disabled = true;
     const q = App.query(), c = App.cache.days;
     try {
-      const data = await App.get("/recordings/days", { email: q.email, user_id: q.user, start: App.period.start, end: App.period.end, limit: 30, offset: c.days.length });
+      const data = await App.get("/recordings/days", { email: q.email, user_id: q.user, start: App.period.start, end: App.period.end, status: onlyStatus(q), limit: 30, offset: c.days.length });
       c.days = c.days.concat(data.days);
       c.has_more = data.has_more;
       el.insertAdjacentHTML("beforebegin", data.days.map(dayCard).join(""));

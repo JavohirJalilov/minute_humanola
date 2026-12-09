@@ -145,8 +145,10 @@ async def progress(session: AsyncSession, settings: Settings, user: User, start:
 
 
 async def recording_days(session: AsyncSession, settings: Settings, user: User, *, email: str | None = None,
-                         start: date | None = None, end: date | None = None, limit: int = 30, offset: int = 0) -> dict:
+                         start: date | None = None, end: date | None = None, status: str | None = None,
+                         limit: int = 30, offset: int = 0) -> dict:
     """A phone's recording days, newest first, each with its accepted, pending and rejected time and money.
+    With `status`, only the days that have a recording of that status (each still with its whole split).
     The recordings of a day come from `recordings` with start = end = that day."""
     owned = [o.email for o in (await amounts.owned_emails(session, [user.id])).get(user.id, [])]
     emails = [e for e in owned if email is None or e == email]
@@ -158,8 +160,9 @@ async def recording_days(session: AsyncSession, settings: Settings, user: User, 
         where.append(Recording.day >= start)
     if end is not None:
         where.append(Recording.day <= end)
+    which = [*where, Recording.status == status] if status in STATUSES else where
     days = list(await session.scalars(
-        select(Recording.day).where(*where).group_by(Recording.day).order_by(Recording.day.desc()).limit(limit + 1).offset(offset)))
+        select(Recording.day).where(*which).group_by(Recording.day).order_by(Recording.day.desc()).limit(limit + 1).offset(offset)))
     shown = days[:limit]
     if not shown:
         return {"days": [], "has_more": False, "synced_at": synced_at}

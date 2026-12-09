@@ -68,9 +68,9 @@
     if (d.phones.length) {
       html += App.labelRow(t("Your phone"));
       for (const p of d.phones) {
-        html += App.phoneCard(p, { href: `#/progress/phone?email=${encodeURIComponent(p.email)}&from=money` });
+        html += App.phoneCard(p, { href: `#/progress/phone?email=${encodeURIComponent(p.email)}&from=money&period=all` });
         if (p.rejected.minutes) // PAYW-4
-          html += `<a class="btn ghost" href="#/progress/phone?email=${encodeURIComponent(p.email)}&status=rejected&from=money">${esc(t("See rejected recordings and reasons"))}</a>`;
+          html += `<a class="btn ghost" href="#/progress/phone?email=${encodeURIComponent(p.email)}&status=rejected&from=money&period=all">${esc(t("See rejected recordings and reasons"))}</a>`;
       }
     }
     html += historyList(d.history, t("History"));
@@ -211,7 +211,7 @@
       else if (!d.staff) html += App.info(t("No staff member is assigned, so nobody can pay this worker yet."), true);
       else html += `<p class="lead" style="font-size:14px">${esc(t("Responsible staff member: {name}", { name: d.staff.name }))}</p>`;
       html += d.linked || d.phones.length ? moneyHero(d.summary) : App.info(t("No UseMinute account is linked yet."));
-      for (const ph of d.phones) html += App.phoneCard(ph, { user: d.user.id });
+      for (const ph of d.phones) html += App.phoneCard(ph, { user: d.user.id, period: "all" });
       html += historyList(d.history, t("Payment history"));
       html += App.note(App.synced(d.synced_at));
       return html;

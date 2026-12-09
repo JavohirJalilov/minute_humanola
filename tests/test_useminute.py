@@ -208,3 +208,14 @@ async def test_recordings_come_day_by_day_with_each_days_split(client, team):
     page = (await client.get("/api/recordings/days", params={"limit": 1}, headers=auth(team.ali))).json()
     assert len(page["days"]) == 1 and page["has_more"] is True
     assert (await client.get("/api/recordings/days", params={"user_id": team.ali.id}, headers=auth(team.bek))).status_code == 403
+
+    # "See rejected recordings": only the days with a rejection, each still with its whole split ...
+    d = (await client.get("/api/recordings/days", params={"status": "rejected"}, headers=auth(team.ali))).json()
+    assert [(x["day"], x["recordings"], x["rejected"]["recordings"]) for x in d["days"]] == [(TODAY.isoformat(), 2, 1)]
+    # ... and of such a day, only the rejected recordings
+    rows = (await client.get("/api/recordings", params={"start": TODAY.isoformat(), "end": TODAY.isoformat(), "status": "rejected"},
+                             headers=auth(team.ali))).json()["recordings"]
+    assert [r["status"] for r in rows] == ["rejected"]
+    # a status that doesn't exist filters nothing
+    d = (await client.get("/api/recordings/days", params={"status": "nonsense"}, headers=auth(team.ali))).json()
+    assert len(d["days"]) == 2
