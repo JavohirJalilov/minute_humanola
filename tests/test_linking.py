@@ -5,7 +5,7 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from backend import clock, db
-from backend.models import DoppiLink, Phone, StaffAssignment, VerificationAttempt
+from backend.models import AuditLog, DoppiAccount, DoppiLink, EntityLink, Phone, StaffAssignment, VerificationAttempt
 from backend.services import mailer
 from tests.conftest import add_code, add_recording, add_user, assign, auth, link, outbox_rows
 
@@ -222,8 +222,8 @@ async def test_one_worker_links_one_email(client, mailbox, team):
     r = await post(client, team.ali, "invite", code="87GSGM84")  # ali already has cam-01
     assert r.status_code == 409 and r.json()["detail"]["code"] == "already_linked"  # LNK-13
     assert (await step(client, team.ali)) | {"linked_at": None} == {
-        "step": "linked", "email": "cam-01@example.com", "linked_at": None, "account_active": True, "can_leave": False,
-        "switch_request": None, "switch_declined": None}
+        "step": "linked", "email": "cam-01@example.com", "phone_id": None, "linked_at": None, "account_active": True,
+        "can_leave": False, "switch_request": None, "switch_declined": None}
 
 
 async def test_a_code_deactivated_before_the_email_step_sends_the_worker_back(client, mailbox, team):
@@ -325,3 +325,125 @@ def test_the_sender_is_the_bots_name_with_a_plain_address(settings, monkeypatch)
     assert parseaddr(message["From"]) == ("Döppi Camera", "codes@example.com")
     monkeypatch.setattr(settings, "smtp_from", "codes@example.com")
     assert parseaddr(mailer.build(settings, "worker@example.com", "1", "en")["From"])[1] == "codes@example.com"
+
+
+# ---- a phone the company handed out: linked in one step, by the QR code that comes with it
+
+PHONE = {"invite_code": "87GSGM84", "phone_id": "PHN-0002", "email": "cam-07@example.com"}
+
+
+async def scan(client, user, **change):
+    return await post(client, user, "company-phone", **(PHONE | change))
+
+
+async def test_a_company_phone_is_linked_by_its_qr_code(client, mailbox, team):
+    invite = await add_code()
+    await add_recording(EMAIL, 30)
+    # as scanned: the case of the letters and spaces around the values don't matter
+    r = await scan(client, team.bek, invite_code=" 87gsgm84 ", phone_id=" phn-0002 ", email=" CAM-07@Example.com ")
+    assert r.status_code == 200, r.text
+    state = r.json()
+    assert (state["step"], state["email"], state["phone_id"]) == ("linked", EMAIL, "PHN-0002")
+    assert not mailbox.sent  # no code by email: that mailbox is the company's
+    async with db.ReadSession() as s:
+        row = await s.scalar(select(DoppiLink).where(DoppiLink.user_id == team.bek.id))
+        assert (row.email, row.phone_id, row.invite_code_id, row.unlinked_at) == (EMAIL, "PHN-0002", invite.id, None)
+        entry = await s.scalar(select(AuditLog).where(AuditLog.action == "link.created"))
+        assert (entry.actor_id, entry.details["phone_id"], entry.details["method"], entry.details["email"]) == (team.bek.id, "PHN-0002", "company_phone", EMAIL)
+    # the phone is theirs from here on, as after the three typed steps: My Progress, and the bot says so
+    progress = (await client.get("/api/progress", headers=auth(team.bek))).json()
+    assert progress["linked"] and [(p["email"], p["phone_id"], p["current"]) for p in progress["phones"]] == [(EMAIL, "PHN-0002", True)]
+    assert progress["total"]["minutes"] == 30
+    (note,) = await outbox_rows("link.created")
+    assert note.chat_id == team.bek.telegram_id and EMAIL in note.text
+    assert (await step(client, team.bek))["phone_id"] == "PHN-0002"
+    # one worker, one phone
+    r = await scan(client, team.bek, phone_id="PHN-0003", email="cam-08@example.com")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "already_linked"
+
+
+async def test_a_phone_linked_with_an_emailed_code_has_no_phone_id(client, mailbox, team):
+    await add_code()
+    await post(client, team.bek, "verify", code=await to_code_step(client, team.bek, mailbox))
+    assert (await step(client, team.bek))["phone_id"] is None
+    assert (await client.get("/api/progress", headers=auth(team.bek))).json()["phones"][0]["phone_id"] is None
+
+
+async def test_a_scanned_code_is_checked_like_the_typed_one(client, mailbox, team):
+    await add_code()
+    await add_code("OLDCODE1", active=False)
+    # what the QR code says must be a phone ID and an email
+    for change, code in (({"phone_id": ""}, "phone_id_invalid"), ({"phone_id": "PHN 0002"}, "phone_id_invalid"), ({"phone_id": "P" * 40}, "phone_id_invalid"),
+                         ({"email": "not-an-email"}, "email_invalid"), ({"email": ""}, "email_invalid")):
+        r = await scan(client, team.bek, **change)
+        assert r.status_code == 400 and r.json()["detail"]["code"] == code, change
+    # the phone of somebody else
+    r = await scan(client, team.bek, email="cam-01@example.com")  # ali has it
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "email_taken"
+    # a wrong or switched-off invite code counts towards the same lock as on the typed form
+    for attempt, code in enumerate(["WRONG123", "", "OLDCODE1", "87GSGM8!"], start=1):
+        r = await scan(client, team.bek, invite_code=code)
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "invite_wrong"
+        assert r.json()["detail"]["params"]["attempts_left"] == 5 - attempt
+    assert (await step(client, team.bek))["attempts_left"] == 1
+    r = await scan(client, team.bek, invite_code="WRONG999")
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "invite_locked"
+    assert (await scan(client, team.bek)).status_code == 429  # even the right code waits
+    assert (await post(client, team.bek, "invite", code="87GSGM84")).status_code == 429  # on both forms
+    clock.shift(timedelta(minutes=16))
+    assert (await scan(client, team.bek)).json()["step"] == "linked"
+    async with db.ReadSession() as s:
+        assert len(list(await s.scalars(select(DoppiLink).where(DoppiLink.user_id == team.bek.id)))) == 1
+
+
+async def test_a_company_phone_must_be_an_active_useminute_account(client, mailbox, team):
+    await add_code()
+    async with db.WriteSession() as s:
+        for email, on in ((EMAIL, True), ("cam-08@example.com", False)):
+            s.add(DoppiAccount(email=email, active=on, uploads=0, duration_ms=0, synced_at=clock.now()))
+        await s.commit()
+    r = await scan(client, team.bek, email="cam-99@example.com")
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "email_unknown"
+    r = await scan(client, team.bek, email="cam-08@example.com")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "account_off"
+    assert (await step(client, team.bek))["step"] == "invite"  # nothing was linked, and no step was taken for them
+    assert (await scan(client, team.bek)).json()["step"] == "linked"
+
+
+async def test_scanning_ends_a_typed_start_and_follows_the_invite_code(client, mailbox, team):
+    await add_code()
+    await add_code("STAFF001", staff=team.staff2)
+    code = await to_code_step(client, team.bek, mailbox, email="cam-08@example.com")  # began on "Own phone"
+    r = await scan(client, team.bek, invite_code="STAFF001")
+    assert r.status_code == 200 and r.json()["email"] == EMAIL
+    async with db.ReadSession() as s:
+        a = await s.scalar(select(StaffAssignment).where(StaffAssignment.worker_id == team.bek.id))
+        assert (a.staff_id, a.source) == (team.staff2.id, "invite_code")  # a staff member's code assigns the worker to them
+        assert await s.scalar(select(VerificationAttempt).where(VerificationAttempt.user_id == team.bek.id, VerificationAttempt.cancelled_at.is_(None))) is None
+    r = await post(client, team.bek, "verify", code=code)  # the emailed code is of no use any more
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "already_linked"
+    # a company worker logged in with a Unique ID logs out of it first
+    async with db.WriteSession() as s:
+        s.add(EntityLink(user_id=team.cem.id, participant_id="25177", linked_at=clock.now()))
+        await s.commit()
+    r = await scan(client, team.cem, phone_id="PHN-0003", email="cam-09@example.com")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "entity_linked"
+
+
+async def test_users_shows_who_has_which_company_phone(client, mailbox, team):
+    await add_code()
+    assert (await scan(client, team.bek)).status_code == 200
+    rows = {r["name"]: r for r in (await client.get("/api/users", headers=auth(team.admin))).json()["rows"]}
+    assert (rows["Bek Worker"]["phone_id"], rows["Bek Worker"]["linked"], rows["Bek Worker"]["not_linked"]) == ("PHN-0002", True, False)
+    assert rows["Ali Worker"]["phone_id"] is None  # linked with an emailed code
+    found = (await client.get("/api/users", params={"q": "phn-0002"}, headers=auth(team.admin))).json()
+    assert [r["name"] for r in found["rows"]] == ["Bek Worker"]
+    profile = (await client.get(f"/api/users/{team.bek.id}", headers=auth(team.admin))).json()
+    assert (profile["email"], profile["phone_id"]) == (EMAIL, "PHN-0002")
+    assert (await client.get(f"/api/users/{team.ali.id}", headers=auth(team.admin))).json()["phone_id"] is None
+    # an Admin unlinks it: the phone is free for the next worker, who scans the same code
+    r = await client.post(f"/api/users/{team.bek.id}/unlink", json={"keep_recordings": True}, headers=auth(team.admin))
+    assert r.status_code == 200, r.text
+    assert (await scan(client, team.cem)).json()["phone_id"] == "PHN-0002"
+    rows = {r["name"]: r for r in (await client.get("/api/users", headers=auth(team.admin))).json()["rows"]}
+    assert (rows["Bek Worker"]["phone_id"], rows["Cem Worker"]["phone_id"]) == (None, "PHN-0002")

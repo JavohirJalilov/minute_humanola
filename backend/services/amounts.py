@@ -87,6 +87,7 @@ class Split:
 class OwnedEmail:
     email: str
     current: bool  # linked now; False for an earlier email whose recordings still count (LNK-14)
+    phone_id: str | None = None  # a company phone: the ID on its label
 
 
 async def owned_emails(session: AsyncSession, user_ids: Collection[int] | None = None) -> dict[int, list[OwnedEmail]]:
@@ -94,7 +95,8 @@ async def owned_emails(session: AsyncSession, user_ids: Collection[int] | None =
     were unlinked with their recordings kept and that nobody else has linked since. An email counts for
     exactly one user: whoever linked it last."""
     counts = or_(DoppiLink.unlinked_at.is_(None), DoppiLink.keep_recordings)
-    q = select(DoppiLink.email, DoppiLink.user_id, DoppiLink.unlinked_at, DoppiLink.verified_at, DoppiLink.id).where(counts)
+    q = select(DoppiLink.email, DoppiLink.user_id, DoppiLink.unlinked_at, DoppiLink.verified_at, DoppiLink.id,
+               DoppiLink.phone_id).where(counts)
     if user_ids is not None:
         mine = select(DoppiLink.email).where(DoppiLink.user_id.in_(list(user_ids)))
         q = q.where(DoppiLink.email.in_(mine))
@@ -109,7 +111,7 @@ async def owned_emails(session: AsyncSession, user_ids: Collection[int] | None =
             continue
         seen.add(r.email)
         if wanted is None or r.user_id in wanted:
-            out[r.user_id].append(OwnedEmail(r.email, r.unlinked_at is None))
+            out[r.user_id].append(OwnedEmail(r.email, r.unlinked_at is None, r.phone_id))
     for mine in out.values():
         mine.sort(key=lambda o: not o.current)
     return out

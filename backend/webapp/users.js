@@ -27,7 +27,7 @@
       again and the worker's profile goes back there. */
   function row(r, of) {
     // how they signed in, on its own line: beside the phone number it breaks in the middle on a narrow screen
-    const how = [r.linked ? t("Email") : "", r.entity_id ? `${t("Unique ID")} ${r.entity_id}` : ""].filter(Boolean).join(" · ");
+    const how = [r.phone_id ? t("Company phone {id}", { id: r.phone_id }) : r.linked ? t("Email") : "", r.entity_id ? `${t("Unique ID")} ${r.entity_id}` : ""].filter(Boolean).join(" · ");
     const flags = [r.switch ? App.chip(t("Email switch"), "wait") : "", r.not_linked ? App.chip(t("Not linked"), "wait") : "", r.no_staff ? App.chip(t("No staff"), "wait") : "", r.blocked ? App.chip(t("Blocked"), "bad") : ""].join("");
     const money = r.overpaid ? t("Overpaid {amount}", { amount: App.money(r.overpaid) }) : r.remaining ? t("Owed {amount}", { amount: App.money(r.remaining) }) : "";
     const own = [money, r.staff && !of ? t("Staff: {name}", { name: r.staff.name }) : ""].filter(Boolean).join(" · ");
@@ -110,6 +110,7 @@
         <dt>${esc(t("Registered"))}</dt><dd>${esc(App.moment(u.registered_at))}</dd>
         <dt>${esc(t("Role"))}</dt><dd>${esc(App.roleName(u.role))}</dd>
         <dt>${esc(t("UseMinute email"))}</dt><dd>${d.email ? `<span class="mono">${esc(d.email)}</span>${d.account_active === false ? " " + App.chip(t("Off on UseMinute"), "bad") : ""}<br><small class="muted">${esc(t("linked {date}", { date: App.moment(d.linked_at) }))}</small>` : `<span class="muted">${esc(t("Not linked"))}</span>`}</dd>
+        ${d.phone_id ? `<dt>${esc(t("Company phone"))}</dt><dd><span class="mono">${esc(d.phone_id)}</span><br><small class="muted">${esc(t("linked by its QR code"))}</small></dd>` : ""}
         ${d.entity_id ? `<dt>${esc(t("Unique ID"))}</dt><dd><span class="mono">${esc(d.entity_id)}</span> ${App.chip(t("Company worker"), "n")}<br><small class="muted">${esc(t("logged in {date}", { date: App.moment(d.entity_linked_at) }))}</small></dd>` : ""}
         ${d.entity_last ? `<dt>${esc(t("Unique ID"))}</dt><dd><span class="mono">${esc(d.entity_last.id)}</span> ${App.chip(t("Company worker"), "n")}<br><small class="muted">${esc(t("last logged in {date}", { date: App.moment(d.entity_last.linked_at) }))}</small></dd>` : ""}
         <dt>${esc(t("Staff member"))}</dt><dd>${d.staff ? esc(d.staff.name) : `<span class="${(d.entity_id || d.entity_last) && !d.email ? "muted" : "c-pen"}">${esc(t("No staff assigned"))}</span>`}</dd>

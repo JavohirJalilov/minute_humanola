@@ -64,7 +64,7 @@
       <div class="phone"><div class="who"><div class="tile">${App.icon("phone", "sm")}</div>
         <div class="main" style="display:flex;flex-direction:column;gap:2px;min-width:0">
           <span class="mono ellipsis" style="font-size:13px;font-weight:500">${esc(p.email)}</span>
-          <span class="muted" style="font-size:12px">${esc([p.model || t("Phone model unknown"), App.dur(p.minutes)].join(" · "))}${p.current ? "" : " · " + esc(t("earlier email"))}</span>
+          <span class="muted" style="font-size:12px">${esc([p.phone_id, p.model || t("Phone model unknown"), App.dur(p.minutes)].filter(Boolean).join(" · "))}${p.current ? "" : " · " + esc(t("earlier email"))}</span>
         </div></div>${App.icon("next", "sm")}</div>
       ${App.bar(p)}
       <div class="parts">
@@ -239,9 +239,11 @@
   }
   function clock(seconds) { return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`; }
 
-  function linkedView(email) {
-    return App.head(t("01 — My Progress"), t("Your UseMinute account is linked")) + steps(3)
-      + `<div class="card"><div class="fact" style="border:0;padding:0"><div><span class="k">${esc(t("UseMinute email"))}</span><span class="v">${esc(email)}</span></div></div>
+  /** `s`: the linked state. A company phone (linked by its QR code) shows its ID; it had no email and code steps */
+  function linkedView(s) {
+    const fact = (k, v) => `<div class="fact" style="border:0;padding:0"><div><span class="k">${esc(t(k))}</span><span class="v">${esc(v)}</span></div></div>`;
+    return App.head(t("01 — My Progress"), t(s.phone_id ? "Your company phone is linked" : "Your UseMinute account is linked")) + (s.phone_id ? "" : steps(3))
+      + `<div class="card">${s.phone_id ? fact("Phone ID", s.phone_id) : ""}${fact(s.phone_id ? "Phone email" : "UseMinute email", s.email)}
         <p class="lead" style="font-size:14px">${esc(t("We are fetching your recordings from UseMinute now. The bot will tell you how many were found."))}</p>
         <button class="btn lg" data-act="see-phone">${esc(t("See my phone"))}</button></div>`;
   }
@@ -255,7 +257,7 @@
       if (state.step !== "email") App.cache.leftEmail = null;
       if (state.step === "linked") {
         App.me.linked = true;
-        App.cache.justLinked = state.email;
+        App.cache.justLinked = state;
         App.haptic("success");
       }
       await App.render(true);
@@ -349,9 +351,10 @@
       if (!data.linked) {
         const state = account;
         App.cache.link = null;
-        if (state.step === "linked") return linkedView(state.email); // linked a moment ago, elsewhere
+        if (state.step === "linked") return linkedView(state); // linked a moment ago, elsewhere
         // first, how they record; someone already on the email or code step chose their own phone
         if (App.cache.mode === "entity" && state.step !== "code") return entityLogin();
+        if (App.cache.mode === "company" && state.step !== "code") return companyPhone();
         if ((state.step === "invite" && App.cache.mode !== "individual") || App.cache.mode === "pick") {
           return chooser() + (data.phones.length ? App.labelRow(t("Earlier phone")) + data.phones.map((p) => App.phoneCard(p)).join("") : "");
         }
@@ -379,7 +382,7 @@
     },
   });
 
-  // ---- how they record: a company worker (Entity) or their own phone (Individual)
+  // ---- how they record: a company worker (Entity), a phone the company handed out, or their own phone (Individual)
 
   function chooser() {
     const card = (mode, icon, title, text) => `<button class="card tap choice" data-act="choose-mode" data-mode="${mode}">
@@ -388,12 +391,20 @@
     return App.head(t("01 — My Progress"), t("How do you record?"))
       + `<p class="lead">${esc(t("Choose how you work, to see your recording hours."))}</p>`
       + card("entity", "badge", "Company worker", "The company gives you a camera or phone each day. Log in with the Unique ID on your badge.")
+      + card("company", "scan", "Company phone", "The company gave you a phone to record on. Scan the QR code that came with it.")
       + card("individual", "phone", "Own phone", "You record on your own phone under your own UseMinute email. See your hours and earnings.");
   }
   function backToChoice() {
     return `<button class="linkbtn" style="align-self:flex-start;font-size:13px" data-act="choose-mode" data-mode="pick">‹ ${esc(t("How do you record?"))}</button>`;
   }
-  App.actions["choose-mode"] = (el) => { App.cache.mode = el.dataset.mode || null; App.cache.entityTab = "id"; App.render(); };
+  App.actions["choose-mode"] = (el) => {
+    App.cache.mode = el.dataset.mode || null;
+    App.cache.entityTab = "id";
+    App.cache.scan = null;
+    App.cache.scanError = false;
+    App.render();
+    if (App.cache.mode === "company") scanPhone(); // a company phone: the scanner opens right away
+  };
   App.actions["entity-tab"] = (el) => { App.cache.entityTab = el.dataset.tab; App.render(true); };
 
   function entityLogin() {
@@ -427,6 +438,78 @@
       App.ent = { day: App.today, view: "day", showDays: false, cal: false, calMonth: null };
       App.haptic("success");
       await App.render();
+    } catch (e) {
+      App.haptic("error");
+      let box = f.querySelector("[data-error]");
+      if (!box) { box = document.createElement("p"); box.className = "error"; box.dataset.error = ""; button.before(box); }
+      box.textContent = App.errorText(e);
+      button.disabled = false;
+    }
+  };
+
+  // ---- a phone the company handed out. The QR code that comes with it carries the invite code, the phone's
+  //      ID and the UseMinute email it records under; scanning it fills the three fields, and the phone is
+  //      linked in one step (no code by email: that mailbox is the company's).
+
+  /** Telegram's own QR scanner, in Telegram 6.4 or newer */
+  const canScan = () => { const tg = App.tg; return !!(tg && tg.showScanQrPopup && tg.isVersionAtLeast && tg.isVersionAtLeast("6.4")); };
+  /** What a company phone's QR code says, or null for any other QR code */
+  function readPhoneCode(text) {
+    let d = null;
+    try { d = JSON.parse(text); } catch (e) { return null; }
+    if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+    const pick = (k) => (typeof d[k] === "string" || typeof d[k] === "number" ? String(d[k]).trim() : "");
+    const found = { invite_code: pick("invite_code").toUpperCase(), phone_id: pick("phone_id").toUpperCase(), email: pick("email").toLowerCase() };
+    return found.invite_code && found.phone_id && found.email ? found : null;
+  }
+  function scanPhone() {
+    if (!canScan()) return;
+    const open = () => App.tg.showScanQrPopup({ text: t("Point the camera at the QR code of your company phone").slice(0, 64) }, (text) => {
+      const found = readPhoneCode(text);
+      if (found) App.cache.scan = found;
+      App.cache.scanError = !found;
+      App.haptic(found ? "success" : "error");
+      App.render(true);
+      return true; // closes the scanner
+    });
+    try { open(); } catch (e) {
+      // a scanner Telegram still counts as open (on a computer it never opens, and is never reported closed)
+      try { App.tg.closeScanQrPopup(); open(); } catch (e2) { /* this Telegram has no scanner */ }
+    }
+  }
+  App.actions["scan-phone"] = scanPhone;
+
+  function companyPhone() {
+    const s = App.cache.scan, ok = canScan();
+    const onPhone = !!App.tg && ["android", "ios"].includes(App.tg.platform);
+    const field = (label, name, cls = "") => `<label class="field"><span>${esc(t(label))}</span>
+      <input class="input ${cls}" name="${name}" value="${esc(s ? s[name] : "")}" readonly tabindex="-1"></label>`;
+    const scan = (cls, label) => `<button type="button" class="btn ${cls}" data-act="scan-phone" ${ok ? "" : "disabled"}>${App.icon("scan", "sm")}${esc(t(label))}</button>`;
+    let html = backToChoice() + App.head(t("01 — My Progress"), t("Company phone"))
+      + `<p class="lead">${esc(t("Scan the QR code of the phone the company gave you. It fills in the invite code, the phone's ID and the phone's email."))}</p>`;
+    if (!ok || !onPhone) html += App.info(t("The scanner works in Telegram on a phone. Open the bot on your phone and choose “Company phone” again."), !ok);
+    html += `<form class="card" data-form="company-phone">
+        ${field("Invite code", "invite_code", "code")}${field("Phone ID", "phone_id", "code")}${field("Phone email", "email")}
+        ${App.cache.scanError ? `<p class="error" role="alert">${esc(t("This is not a company phone's QR code. Scan the code that came with your phone."))}</p>` : ""}
+        <small class="muted">${esc(t(s ? "Filled in from the QR code. If this is not your phone, scan again." : "The three fields are filled in when you scan the QR code."))}</small>
+        ${s ? `<button class="btn lg">${esc(t("Link this phone"))}</button>${scan("ghost", "Scan again")}` : scan("lg", "Scan the QR code")}</form>`;
+    return html + App.info(t("One worker links one phone. Your recordings and earnings appear here after it is linked."));
+  }
+  App.forms["company-phone"] = async (f) => {
+    const s = App.cache.scan, button = f.querySelector("button:not([type=button])");
+    if (!s || !button) return;
+    button.disabled = true;
+    try {
+      const state = await App.post("/link/company-phone", s);
+      App.cache.link = state;
+      App.cache.scan = App.cache.mode = App.cache.leftEmail = App.cache.offEmail = null;
+      App.cache.scanError = false;
+      if (state.step === "linked") {
+        App.me.linked = true;
+        App.cache.justLinked = state;
+        App.haptic("success");
+      }
+      await App.render(true);
     } catch (e) {
       App.haptic("error");
       let box = f.querySelector("[data-error]");

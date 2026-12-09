@@ -34,6 +34,14 @@ class CodeIn(BaseModel):
     code: str = ""
 
 
+class CompanyPhoneIn(BaseModel):
+    """What the QR code of a company phone says"""
+
+    invite_code: str = ""
+    phone_id: str = ""
+    email: str = ""
+
+
 class EntityIn(BaseModel):
     id: str = ""
 
@@ -135,6 +143,15 @@ async def link_change_email(user: CurrentUser, session: SessionDep) -> dict:
 @router.post("/link/verify")
 async def link_verify(body: CodeIn, user: CurrentUser, session: SessionDep, settings: SettingsDep, background: BackgroundTasks) -> dict:
     linked = await linking.verify(session, settings, user, body.code)
+    background.add_task(jobs.after_link, settings, user.id, linked.link.email)
+    return await _state(session, user)
+
+
+@router.post("/link/company-phone")
+async def link_company_phone(body: CompanyPhoneIn, user: CurrentUser, session: SessionDep, settings: SettingsDep,
+                             background: BackgroundTasks) -> dict:
+    """A phone the company handed out: linked in one step with what its QR code says."""
+    linked = await linking.link_company_phone(session, settings, user, body.invite_code, body.phone_id, body.email)
     background.add_task(jobs.after_link, settings, user.id, linked.link.email)
     return await _state(session, user)
 

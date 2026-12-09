@@ -129,6 +129,9 @@ class DoppiLink(Base):
     # After unlinking: the recordings stay in this user's earnings (LNK-14) unless the email was linked to
     # the wrong person. Another user linking the email later takes its recordings either way
     keep_recordings: Mapped[bool] = mapped_column(Boolean, default=True)
+    # A phone the company handed out: the ID on its label (PHN-0002), from the QR code the worker scanned.
+    # Empty for a worker's own phone, linked with a code sent to the email
+    phone_id: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (
         Index("uq_doppi_links_email_current", "email", unique=True, sqlite_where=sql("unlinked_at IS NULL")),

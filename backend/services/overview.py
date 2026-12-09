@@ -127,6 +127,7 @@ async def progress(session: AsyncSession, settings: Settings, user: User, start:
         phones.append({
             "email": o.email,  # the phone's ID
             "current": o.current,  # False: an earlier email whose recordings still count (LNK-14)
+            "phone_id": o.phone_id,  # a company phone: the ID on its label
             "model": p.model if p else None,
             "first_recorded_at": iso(p.first_recorded_at) if p else None,
             "last_recorded_at": iso(p.last_recorded_at) if p else None,
@@ -258,11 +259,11 @@ def _worker_row(user: User, money: Money) -> dict:
     }
 
 
-def _matches(user: User, q: str, email: str | None = None, badge: str | None = None) -> bool:
+def _matches(user: User, q: str, email: str | None = None, badge: str | None = None, phone_id: str | None = None) -> bool:
     q = q.strip().lower()
     if not q:
         return True
-    if q in user.full_name.lower() or (email is not None and q in email):
+    if q in user.full_name.lower() or (email is not None and q in email) or (phone_id is not None and q in phone_id.lower()):
         return True
     # A phone or Unique ID search: only digits and the punctuation phone numbers are written with
     digits = "".join(ch for ch in q if ch.isdigit())
@@ -341,6 +342,12 @@ async def my_funds(session: AsyncSession, settings: Settings, staff: User, viewe
 async def _assignments(session: AsyncSession) -> dict[int, int]:
     """worker id → their current staff member's id, for everyone."""
     q = select(StaffAssignment.worker_id, StaffAssignment.staff_id).where(StaffAssignment.ended_at.is_(None))
+    return dict((await session.execute(q)).all())
+
+
+async def _company_phones(session: AsyncSession) -> dict[int, str]:
+    """User id → the ID of the company phone they have linked now."""
+    q = select(DoppiLink.user_id, DoppiLink.phone_id).where(DoppiLink.unlinked_at.is_(None), DoppiLink.phone_id.is_not(None))
     return dict((await session.execute(q)).all())
 
 
@@ -431,7 +438,7 @@ METHODS = ("email", "id", "phone")
 
 
 def _person_row(u: User, role: roles.Role, email: str | None, badge: str | None, staff: User | None, money: Money,
-                switch: bool, team: dict | None = None) -> dict:
+                switch: bool, team: dict | None = None, phone_id: str | None = None) -> dict:
     """A person as a row of a Users list, with the marks for what needs attention."""
     # Who is expected to link their own UseMinute email: a worker, unless they are a company worker. Those
     # record with the company's cameras under a Unique ID and are not paid here, so they need neither an
@@ -444,6 +451,8 @@ def _person_row(u: User, role: roles.Role, email: str | None, badge: str | None,
         "role": role,
         "blocked": u.is_blocked,
         "linked": email is not None,
+        # a phone the company handed out, linked by its QR code: the ID on its label
+        "phone_id": phone_id,
         # a company worker: the Unique ID they last logged in with, also after that login ended
         "entity_id": badge,
         "phones": 1 if email else 0,
@@ -474,6 +483,7 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
     assigned = await _assignments(session)
     linked = await _linked_emails(session)
     badges = await entity.last_ids(session)
+    company_phones = await _company_phones(session)
     switching = set(await session.scalars(select(EmailSwitchRequest.user_id).where(EmailSwitchRequest.decided_at.is_(None))))
     by_id = {u.id: u for u in everyone}
     role_of = {u.id: roles.role_of(u, settings) for u in everyone}
@@ -502,7 +512,8 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
         if u.id in teams:
             mine = [money[w] for w in teams[u.id]]
             team = {"workers": len(mine), "phones": sum(m.phones for m in mine), "remaining": sum(m.remaining for m in mine)}
-        row = _person_row(u, role_of[u.id], email, badge, by_id.get(assigned.get(u.id)), money[u.id], u.id in switching, team)
+        row = _person_row(u, role_of[u.id], email, badge, by_id.get(assigned.get(u.id)), money[u.id], u.id in switching, team,
+                          company_phones.get(u.id))
         flags = {"switch": row["switch"], "not_linked": row["not_linked"], "no_staff": row["no_staff"],
                  "owed": row["remaining"] > 0, "blocked": u.is_blocked}
         how = {"email": email is not None, "id": badge is not None, "phone": email is None and badge is None}
@@ -511,7 +522,7 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
                 filters[name] += on and name != "switch"
             for name, on in how.items():
                 methods[name] += on
-        if (flt and not flags.get(flt, False)) or (method and not how.get(method, False)) or not _matches(u, q, email, badge):
+        if (flt and not flags.get(flt, False)) or (method and not how.get(method, False)) or not _matches(u, q, email, badge, row["phone_id"]):
             continue
         rows.append(row)
     rows.sort(key=_attention_first)
@@ -521,7 +532,7 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
         # A search looks in one list; how many it would find in each tells where the person is
         found = dict.fromkeys(TABS, 0)
         for u in everyone:
-            found[tab_of[u.id]] += _matches(u, q, linked.get(u.id), badges.get(u.id))
+            found[tab_of[u.id]] += _matches(u, q, linked.get(u.id), badges.get(u.id), company_phones.get(u.id))
         out["found"] = found
     return out
 
@@ -536,10 +547,12 @@ async def _team_rows(session: AsyncSession, settings: Settings, staff: User) -> 
     linked = dict((await session.execute(
         select(DoppiLink.user_id, DoppiLink.email).where(DoppiLink.unlinked_at.is_(None), DoppiLink.user_id.in_(ids)))).all())
     badges = await entity.last_ids(session)
+    company_phones = await _company_phones(session)
     switching = set(await session.scalars(
         select(EmailSwitchRequest.user_id).where(EmailSwitchRequest.decided_at.is_(None), EmailSwitchRequest.user_id.in_(ids))))
     money = await amounts.money_for(session, settings, ids)
-    rows = [_person_row(m, roles.role_of(m, settings), linked.get(m.id), badges.get(m.id), staff, money[m.id], m.id in switching)
+    rows = [_person_row(m, roles.role_of(m, settings), linked.get(m.id), badges.get(m.id), staff, money[m.id], m.id in switching,
+                        phone_id=company_phones.get(m.id))
             for m in members]
     return sorted(rows, key=_attention_first)
 
@@ -573,6 +586,8 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
         },
         "email": link.email if link else None,
         "linked_at": iso(link.verified_at) if link else None,
+        # a phone the company handed out, linked by its QR code: the ID on its label
+        "phone_id": link.phone_id if link else None,
         # a company worker: the Unique ID they are logged in with ...
         "entity_id": company.participant_id if company else None,
         "entity_linked_at": iso(company.linked_at) if company else None,

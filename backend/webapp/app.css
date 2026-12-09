@@ -167,6 +167,7 @@ a.item, button.item { cursor: pointer; }
   padding: 0 14px; font-size: 16px; width: 100%; }
 textarea.input { height: auto; min-height: 88px; padding: 12px 14px; resize: vertical; }
 .input.code { font-family: var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+.input[readonly] { background: var(--soft); border-color: var(--line); outline: none; cursor: default; text-overflow: ellipsis; }
 .search { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; background: var(--surface); border: 1px solid var(--line2); border-radius: 12px; }
 .search input { border: 0; outline: none; flex: 1; font-size: 15px; background: transparent; min-width: 0; }
 .digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
