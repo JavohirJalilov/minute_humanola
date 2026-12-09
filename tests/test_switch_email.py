@@ -95,6 +95,26 @@ async def test_active_email_needs_an_admin_to_approve(client, mailbox, team):
     assert (await state(client, team.ali))["step"] == "invite"
 
 
+async def test_a_request_from_staff_is_under_email_switch_too(client, team):
+    """The bot sends Admins to "Users → Email switch": a request must be there whatever the role of who asked."""
+    from tests.conftest import link
+
+    await link(team.staff, NEW)  # a staff member who also records
+    await add_accounts({OLD: True, NEW: True})
+    assert (await post(client, team.staff, "switch-request", reason="New phone")).status_code == 200
+    users = (await client.get("/api/users", headers=auth(team.admin))).json()  # the Workers list, as it opens
+    assert users["filters"]["switch"] == 1 and team.staff.id not in [row["id"] for row in users["rows"]]
+    assert users["filters"]["no_staff"] == 2 and users["methods"] == {"email": 1, "id": 0, "phone": 2}  # of the workers only
+    users = (await client.get("/api/users", params={"filter": "switch"}, headers=auth(team.admin))).json()
+    assert [(row["id"], row["role"], row["switch"]) for row in users["rows"]] == [(team.staff.id, "staff", True)]
+    assert users["tab"] == "workers" and users["filters"]["no_staff"] == 2  # the other numbers stay the list's
+    assert (await post(client, team.ali, "switch-request")).status_code == 200
+    users = (await client.get("/api/users", params={"filter": "switch"}, headers=auth(team.admin))).json()
+    assert sorted(row["id"] for row in users["rows"]) == sorted([team.staff.id, team.ali.id]) and users["filters"]["switch"] == 2
+    staff = (await client.get("/api/users", params={"tab": "staff"}, headers=auth(team.admin))).json()
+    assert staff["rows"][0]["id"] == team.staff.id and staff["rows"][0]["switch"]  # and first in the Staff list
+
+
 async def test_declined_request_keeps_the_email_and_is_shown(client, team):
     await add_accounts({OLD: True})
     await post(client, team.ali, "switch-request")

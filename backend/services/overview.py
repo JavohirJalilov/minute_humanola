@@ -448,7 +448,10 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
     role_of = {u.id: roles.role_of(u, settings) for u in everyone}
     tab_of = {u.id: _tab_of(role_of[u.id]) for u in everyone}
     counts = {name: sum(1 for t in tab_of.values() if t == name) for name in TABS}
-    shown = [u for u in everyone if tab == "all" or tab_of[u.id] == tab]
+    in_tab = {u.id for u in everyone if tab == "all" or tab_of[u.id] == tab}
+    # A request to switch email waits for an Admin whoever made it, and the bot sends Admins to
+    # "Users → Email switch": that filter lists everyone with a request, whatever their role
+    shown = everyone if flt == "switch" else [u for u in everyone if u.id in in_tab]
 
     # Staff and Admins also answer for workers: how many, their phones and what they are still owed
     workers_of: dict[int, list[int]] = {}
@@ -458,7 +461,8 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
     money = await amounts.money_for(session, settings, {u.id for u in shown}.union(*teams.values()))
 
     rows = []
-    filters = {"switch": 0, "not_linked": 0, "no_staff": 0, "owed": 0, "blocked": 0}
+    # the numbers on the filters: of this list's people, except the requests to switch email, of everyone
+    filters = {"switch": sum(1 for u in everyone if u.id in switching), "not_linked": 0, "no_staff": 0, "owed": 0, "blocked": 0}
     methods = dict.fromkeys(METHODS, 0)
     for u in shown:
         role = role_of[u.id]
@@ -474,10 +478,11 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
             "blocked": u.is_blocked,
         }
         how = {"email": email is not None, "id": badge is not None, "phone": email is None and badge is None}
-        for name, on in flags.items():
-            filters[name] += on
-        for name, on in how.items():
-            methods[name] += on
+        if u.id in in_tab:
+            for name, on in flags.items():
+                filters[name] += on and name != "switch"
+            for name, on in how.items():
+                methods[name] += on
         if (flt and not flags.get(flt, False)) or (method and not how.get(method, False)) or not _matches(u, q, email, badge):
             continue
         team = None
