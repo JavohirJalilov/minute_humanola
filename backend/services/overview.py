@@ -469,11 +469,14 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
         email = linked.get(u.id)
         badge = badges.get(u.id)
         staff = by_id.get(assigned.get(u.id))
-        # Only people expected to record need a phone; only people with a phone (or workers) need a staff member
+        # Who is expected to link their own UseMinute email: a worker, unless they are a company worker. Those
+        # record with the company's cameras under a Unique ID and are not paid here, so they need neither an
+        # email nor a staff member. Whoever has an email is paid for it, and needs a staff member for that.
+        expected = role == roles.Role.WORKER and badge is None
         flags = {
             "switch": u.id in switching,
-            "not_linked": email is None and role == roles.Role.WORKER,
-            "no_staff": staff is None and (email is not None or role == roles.Role.WORKER),
+            "not_linked": email is None and expected,
+            "no_staff": staff is None and (email is not None or expected),
             "owed": money[u.id].remaining > 0,
             "blocked": u.is_blocked,
         }

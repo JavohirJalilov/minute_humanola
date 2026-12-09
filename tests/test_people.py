@@ -96,18 +96,30 @@ async def test_workers_are_filtered_by_how_they_signed_in(client, team):
     assert names(await users(client, team.admin, method="id")) == ["Bek Worker", "Dan Worker"]
     assert names(await users(client, team.admin, method="phone")) == ["Cem Worker"]
     assert (await users(client, team.admin, method="id"))["methods"] == {"email": 1, "id": 2, "phone": 1}  # the counts stay whole
+    # a company worker records with the company's cameras and is not paid here: no email and no staff
+    # member is nothing to fix, so they are not marked and don't come first
+    assert [(rows[n]["not_linked"], rows[n]["no_staff"]) for n in ("Bek Worker", "Dan Worker", "Cem Worker")] == [
+        (False, False), (False, False), (True, True)]
+    assert (body["filters"]["not_linked"], body["filters"]["no_staff"]) == (1, 1)
+    assert [r["name"] for r in body["rows"]] == ["Cem Worker", "Ali Worker", "Bek Worker", "Dan Worker"]
     # with a quick filter and a search
-    await assign(team.bek, team.staff)
-    assert names(await users(client, team.admin, method="id", filter="no_staff")) == ["Dan Worker"]
+    assert names(await users(client, team.admin, method="phone", filter="no_staff")) == ["Cem Worker"]
+    assert names(await users(client, team.admin, method="id", filter="no_staff")) == []
     assert names(await users(client, team.admin, method="id", q="bek")) == ["Bek Worker"]
     assert names(await users(client, team.admin, method="nonsense")) == ["Ali Worker", "Bek Worker", "Cem Worker", "Dan Worker"]
     # the Unique ID is searched like a phone number: the one last used, not an earlier one
     assert names(await users(client, team.admin, q="25177")) == ["Bek Worker"]
     assert names(await users(client, team.admin, q="25100")) == []
-    # a worker who links an email after working with a Unique ID is under both
+    # a worker who links an email after working with a Unique ID is under both, and with an email
+    # they are paid like anyone: now they need a staff member
     await link(team.bek, "cam-02@example.com")
     assert names(await users(client, team.admin, method="email")) == ["Ali Worker", "Bek Worker"]
-    assert (await users(client, team.admin))["methods"] == {"email": 2, "id": 2, "phone": 1}
+    body = await users(client, team.admin)
+    assert body["methods"] == {"email": 2, "id": 2, "phone": 1}
+    bek = {r["name"]: r for r in body["rows"]}["Bek Worker"]
+    assert (bek["not_linked"], bek["no_staff"]) == (False, True)
+    await assign(team.bek, team.staff)
+    assert names(await users(client, team.admin, filter="no_staff")) == ["Cem Worker"]
 
 
 async def test_the_profile_keeps_a_company_workers_unique_id_after_their_login_ended(client, team):
