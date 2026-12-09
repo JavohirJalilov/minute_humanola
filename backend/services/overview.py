@@ -258,15 +258,17 @@ def _worker_row(user: User, money: Money) -> dict:
     }
 
 
-def _matches(user: User, q: str, email: str | None = None) -> bool:
+def _matches(user: User, q: str, email: str | None = None, badge: str | None = None) -> bool:
     q = q.strip().lower()
     if not q:
         return True
     if q in user.full_name.lower() or (email is not None and q in email):
         return True
-    # A phone search: only digits and the punctuation phone numbers are written with
+    # A phone or Unique ID search: only digits and the punctuation phone numbers are written with
     digits = "".join(ch for ch in q if ch.isdigit())
-    return len(digits) >= 2 and all(ch.isdigit() or ch in " +-()" for ch in q) and digits in user.phone
+    if len(digits) < 2 or not all(ch.isdigit() or ch in " +-()" for ch in q):
+        return False
+    return digits in user.phone or (badge is not None and digits in badge)
 
 
 async def staff_workers(session: AsyncSession, settings: Settings, staff: User, q: str = "") -> dict:
@@ -421,47 +423,47 @@ async def given(session: AsyncSession, settings: Settings, admin: User) -> dict:
 # ---- Users (section 6)
 
 
+# The Users lists, one per role; "all" is everyone, for a search that picks a person
+TABS = ("workers", "staff", "admins")
+# How a person signed in: with their UseMinute email, with a Unique ID, or only with the phone number they
+# registered in the bot with
+METHODS = ("email", "id", "phone")
+
+
+def _tab_of(role: roles.Role) -> str:
+    return "workers" if role == roles.Role.WORKER else "staff" if role == roles.Role.STAFF else "admins"
+
+
 async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "workers", q: str = "",
-                      flt: str | None = None, limit: int = 100, offset: int = 0) -> dict:
-    """The Workers list (everyone registered) or the Staff list (Staff and Admins), with search and the
-    quick filters. Rows needing attention come first (USR-1..6)."""
+                      flt: str | None = None, method: str | None = None, limit: int = 100, offset: int = 0) -> dict:
+    """A Users list: Workers, Staff, or Admins with Super Admins. Everyone is in exactly one of them, by
+    their role. With search, the quick filters and how they signed in; rows needing attention come first
+    (USR-1..6)."""
     everyone = list(await session.scalars(select(User)))
     assigned = await _assignments(session)
     linked = await _linked_emails(session)
+    badges = await entity.last_ids(session)
     switching = set(await session.scalars(select(EmailSwitchRequest.user_id).where(EmailSwitchRequest.decided_at.is_(None))))
-    staff_ids = {u.id for u in everyone if roles.is_staff(u, settings)}
     by_id = {u.id: u for u in everyone}
-    counts = {"workers": len(everyone), "staff": len(staff_ids)}
-    synced_at = iso(await doppi.last_updated(session))
+    role_of = {u.id: roles.role_of(u, settings) for u in everyone}
+    tab_of = {u.id: _tab_of(role_of[u.id]) for u in everyone}
+    counts = {name: sum(1 for t in tab_of.values() if t == name) for name in TABS}
+    shown = [u for u in everyone if tab == "all" or tab_of[u.id] == tab]
 
-    if tab == "staff":
-        workers_of: dict[int, list[int]] = {}
-        for worker_id, staff_id in assigned.items():
-            workers_of.setdefault(staff_id, []).append(worker_id)
-        money = await amounts.money_for(session, settings, set(assigned))
-        rows = []
-        for u in everyone:
-            if u.id not in staff_ids or not _matches(u, q):
-                continue
-            mine = [money[w] for w in workers_of.get(u.id, [])]
-            rows.append({
-                "id": u.id,
-                "name": u.full_name,
-                "phone_masked": formats.mask_phone(u.phone),
-                "role": roles.role_of(u, settings),
-                "blocked": u.is_blocked,
-                "workers": len(mine),
-                "phones": sum(m.phones for m in mine),
-                "remaining": sum(m.remaining for m in mine),
-            })
-        rows.sort(key=lambda r: r["name"].lower())
-        return {"tab": "staff", "counts": counts, "total": len(rows), "rows": rows[offset : offset + limit], "synced_at": synced_at}
+    # Staff and Admins also answer for workers: how many, their phones and what they are still owed
+    workers_of: dict[int, list[int]] = {}
+    for worker_id, staff_id in assigned.items():
+        workers_of.setdefault(staff_id, []).append(worker_id)
+    teams = {u.id: workers_of.get(u.id, []) for u in shown if role_of[u.id] != roles.Role.WORKER}
+    money = await amounts.money_for(session, settings, {u.id for u in shown}.union(*teams.values()))
 
-    money = await amounts.money_for(session, settings, [u.id for u in everyone])
-    rows, filters = [], {"switch": 0, "not_linked": 0, "no_staff": 0, "owed": 0, "blocked": 0}
-    for u in everyone:
-        role = roles.role_of(u, settings)
+    rows = []
+    filters = {"switch": 0, "not_linked": 0, "no_staff": 0, "owed": 0, "blocked": 0}
+    methods = dict.fromkeys(METHODS, 0)
+    for u in shown:
+        role = role_of[u.id]
         email = linked.get(u.id)
+        badge = badges.get(u.id)
         staff = by_id.get(assigned.get(u.id))
         # Only people expected to record need a phone; only people with a phone (or workers) need a staff member
         flags = {
@@ -471,10 +473,17 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
             "owed": money[u.id].remaining > 0,
             "blocked": u.is_blocked,
         }
+        how = {"email": email is not None, "id": badge is not None, "phone": email is None and badge is None}
         for name, on in flags.items():
             filters[name] += on
-        if (flt and not flags.get(flt, False)) or not _matches(u, q, email):
+        for name, on in how.items():
+            methods[name] += on
+        if (flt and not flags.get(flt, False)) or (method and not how.get(method, False)) or not _matches(u, q, email, badge):
             continue
+        team = None
+        if u.id in teams:
+            mine = [money[w] for w in teams[u.id]]
+            team = {"workers": len(mine), "phones": sum(m.phones for m in mine), "remaining": sum(m.remaining for m in mine)}
         rows.append({
             "id": u.id,
             "name": u.full_name,
@@ -482,6 +491,8 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
             "role": role,
             "blocked": u.is_blocked,
             "linked": email is not None,
+            # a company worker: the Unique ID they last logged in with, also after that login ended
+            "entity_id": badge,
             "phones": 1 if email else 0,
             "not_linked": flags["not_linked"],
             "no_staff": flags["no_staff"],
@@ -489,10 +500,18 @@ async def people_list(session: AsyncSession, settings: Settings, *, tab: str = "
             "staff": person(staff),
             "remaining": money[u.id].remaining,
             "overpaid": money[u.id].overpaid,
+            "team": team,
         })
     rows.sort(key=lambda r: (not r["switch"], not (r["not_linked"] or r["no_staff"]), r["name"].lower()))
-    return {"tab": "workers", "counts": counts, "filters": filters, "total": len(rows),
-            "rows": rows[offset : offset + limit], "synced_at": synced_at}
+    out = {"tab": tab if tab in TABS else "all", "counts": counts, "filters": filters, "methods": methods, "total": len(rows),
+           "rows": rows[offset : offset + limit], "synced_at": iso(await doppi.last_updated(session))}
+    if q.strip():
+        # A search looks in one list; how many it would find in each tells where the person is
+        found = dict.fromkeys(TABS, 0)
+        for u in everyone:
+            found[tab_of[u.id]] += _matches(u, q, linked.get(u.id), badges.get(u.id))
+        out["found"] = found
+    return out
 
 
 async def profile(session: AsyncSession, settings: Settings, target: User, viewer: User) -> dict:
@@ -501,6 +520,7 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
     link = await session.scalar(select(DoppiLink).where(DoppiLink.user_id == target.id, DoppiLink.unlinked_at.is_(None)))
     switch = await linking.open_switch(session, target.id)
     company = await entity.current(session, target.id)
+    last = await entity.last(session, target.id)
     money = (await amounts.money_for(session, settings, [target.id]))[target.id]
     staff = await staff_of(session, target.id)
     viewer_super = roles.is_super_admin(viewer, settings)
@@ -525,9 +545,11 @@ async def profile(session: AsyncSession, settings: Settings, target: User, viewe
         },
         "email": link.email if link else None,
         "linked_at": iso(link.verified_at) if link else None,
-        # a company worker: the Unique ID they logged in with
+        # a company worker: the Unique ID they are logged in with ...
         "entity_id": company.participant_id if company else None,
         "entity_linked_at": iso(company.linked_at) if company else None,
+        # ... or, when that login is over (it lasts an hour), the one they last used
+        "entity_last": None if company or last is None else {"id": last.participant_id, "linked_at": iso(last.linked_at)},
         "account_active": await linking.account_active(session, link.email) if link else None,
         "switch_request": linking.switch_out(switch),
         "staff": person(staff),

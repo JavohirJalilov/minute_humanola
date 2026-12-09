@@ -71,11 +71,15 @@ class RateIn(BaseModel):
 @router.get("/users")
 async def users(
     user: AdminUser, session: SessionDep, settings: SettingsDep,
-    tab: str = "workers", q: str = "", filter: str | None = None,
+    tab: str = "workers", q: str = "", filter: str | None = None, method: str | None = None,
     offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=300)] = 100,
 ) -> dict:
-    return await overview.people_list(session, settings, tab=tab, q=q, flt=filter if filter in FILTERS else None,
-                                      limit=limit, offset=offset)
+    """One of the Users lists (workers, staff, admins), or everyone with `tab=all`."""
+    return await overview.people_list(
+        session, settings, tab=tab if tab in (*overview.TABS, "all") else "workers", q=q,
+        flt=filter if filter in FILTERS else None, method=method if method in overview.METHODS else None,
+        limit=limit, offset=offset,
+    )
 
 
 @router.get("/staff-options")

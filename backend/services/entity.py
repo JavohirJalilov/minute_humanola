@@ -411,6 +411,19 @@ async def recordings(session: AsyncSession, user: User, day: date) -> dict:
     return {"recordings": out}
 
 
+async def last(session: AsyncSession, user_id: int) -> EntityLink | None:
+    """The user's latest login with a Unique ID, whether or not it is still on."""
+    q = select(EntityLink).where(EntityLink.user_id == user_id).order_by(EntityLink.linked_at.desc(), EntityLink.id.desc())
+    return await session.scalar(q.limit(1))
+
+
+async def last_ids(session: AsyncSession) -> dict[int, str]:
+    """user id → the Unique ID they last logged in with, for everyone who ever did: the company workers.
+    A login lasts an hour (SESSION), so who is logged in right now says little about who they are."""
+    q = select(EntityLink.user_id, EntityLink.participant_id).order_by(EntityLink.linked_at, EntityLink.id)
+    return dict((await session.execute(q)).all())  # a later login replaces an earlier one
+
+
 async def ids_of(session: AsyncSession, user_ids) -> dict[int, str]:
     """user id → current Unique ID."""
     q = select(EntityLink.user_id, EntityLink.participant_id).where(live())

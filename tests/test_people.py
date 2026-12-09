@@ -2,10 +2,10 @@
 
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from backend import clock, db
-from backend.models import AuditLog, InviteCode, StaffAssignment, User
+from backend.models import AuditLog, EntityLink, InviteCode, StaffAssignment, User
 from tests.conftest import add_code, add_rate, add_recording, add_user, assign, auth, fund, link, outbox_rows, pay
 
 CAM = "cam-01@example.com"
@@ -22,22 +22,36 @@ async def current_staff(worker) -> int | None:
         return await s.scalar(select(StaffAssignment.staff_id).where(StaffAssignment.worker_id == worker.id, StaffAssignment.ended_at.is_(None)))
 
 
-async def test_the_workers_list_has_everyone_with_what_needs_attention_first(client, team):
+async def company_login(worker, pid: str, ago: timedelta = timedelta(0)) -> None:
+    """The worker logged in with a Unique ID this long ago (a login lasts an hour)."""
+    async with db.WriteSession() as s:
+        # one open login per user: an earlier one was closed when its hour ended
+        await s.execute(update(EntityLink).where(EntityLink.user_id == worker.id, EntityLink.unlinked_at.is_(None)).values(unlinked_at=clock.now() - ago))
+        s.add(EntityLink(user_id=worker.id, participant_id=pid, linked_at=clock.now() - ago))
+        await s.commit()
+
+
+async def test_the_workers_list_has_only_workers_with_what_needs_attention_first(client, team):
     await add_rate(60_000)
     await add_recording(CAM, 60)
     await link(team.cem, "cam-03@example.com")  # linked, but no staff member
     body = await users(client, team.admin)
-    assert body["counts"] == {"workers": 8, "staff": 5}  # USR-1: every registered user, whatever their role
+    assert body["tab"] == "workers"
+    assert body["counts"] == {"workers": 3, "staff": 2, "admins": 3}  # USR-1: everyone is in one list, by their role
+    assert [r["name"] for r in body["rows"]] == ["Bek Worker", "Cem Worker", "Ali Worker"]  # USR-4: attention first
     rows = {r["name"]: r for r in body["rows"]}
-    assert [r["name"] for r in body["rows"]][:2] == ["Bek Worker", "Cem Worker"]  # USR-4: attention first
     assert rows["Bek Worker"]["not_linked"] and rows["Bek Worker"]["no_staff"]
     assert not rows["Cem Worker"]["not_linked"] and rows["Cem Worker"]["no_staff"]
     ali = rows["Ali Worker"]  # USR-2
-    assert (ali["linked"], ali["staff"]["name"], ali["remaining"], ali["role"]) == (True, "Sam Staff", 60_000, "worker")
+    assert (ali["linked"], ali["staff"]["name"], ali["remaining"], ali["role"], ali["team"]) == (True, "Sam Staff", 60_000, "worker", None)
     assert ali["phone_masked"].startswith("+998 ••") and team.ali.phone not in str(ali)
-    assert rows["Sam Staff"]["role"] == "staff" and rows["Ada Admin"]["role"] == "admin" and rows["Boss Super"]["role"] == "super_admin"
-    assert not rows["Sam Staff"]["not_linked"]  # staff who don't record are not flagged
     assert body["filters"] == {"switch": 0, "not_linked": 1, "no_staff": 2, "owed": 1, "blocked": 0}
+    assert body["total"] == 3 and "found" not in body
+    # someone made Staff leaves the Workers list
+    await client.post(f"/api/users/{team.bek.id}/role", json={"role": "staff"}, headers=auth(team.admin))
+    body = await users(client, team.admin)
+    assert body["counts"] == {"workers": 2, "staff": 3, "admins": 3}
+    assert "Bek Worker" not in [r["name"] for r in body["rows"]]
 
 
 async def test_search_and_quick_filters(client, team):
@@ -55,18 +69,81 @@ async def test_search_and_quick_filters(client, team):
     assert names(await users(client, team.admin, filter="owed", q="bek")) == []
 
 
-async def test_the_staff_list(client, team):
+async def test_a_search_says_in_which_other_list_the_person_is(client, team):
+    body = await users(client, team.admin, q="sam")  # a staff member, looked for among the workers
+    assert body["rows"] == [] and body["found"] == {"workers": 0, "staff": 1, "admins": 0}
+    body = await users(client, team.admin, q="a", tab="staff")
+    assert sorted(r["name"] for r in body["rows"]) == ["Sam Staff", "Sara Staff"]
+    assert body["found"] == {"workers": 1, "staff": 2, "admins": 2}  # Ali; Sam, Sara; Ada, Adam
+    # a search that picks a person looks at everyone
+    body = await users(client, team.admin, q="a", tab="all", limit=3)
+    assert (body["tab"], body["total"], len(body["rows"])) == ("all", 5, 3)
+
+
+async def test_workers_are_filtered_by_how_they_signed_in(client, team):
+    """Email (their UseMinute account), Unique ID (a company worker), or only the phone number they registered with."""
+    dan = await add_user(4, "Dan Worker")
+    await company_login(team.bek, "25100", ago=timedelta(days=3))  # an old login, long over ...
+    await company_login(team.bek, "25177", ago=timedelta(hours=2))  # ... and a later one, over too: still a company worker
+    await company_login(dan, "30012")  # logged in right now
+    names = lambda body: sorted(r["name"] for r in body["rows"])  # noqa: E731
+    body = await users(client, team.admin)
+    assert body["methods"] == {"email": 1, "id": 2, "phone": 1}
+    rows = {r["name"]: r for r in body["rows"]}
+    assert [(rows[n]["linked"], rows[n]["entity_id"]) for n in ("Ali Worker", "Bek Worker", "Cem Worker", "Dan Worker")] == [
+        (True, None), (False, "25177"), (False, None), (False, "30012")]
+    assert names(await users(client, team.admin, method="email")) == ["Ali Worker"]
+    assert names(await users(client, team.admin, method="id")) == ["Bek Worker", "Dan Worker"]
+    assert names(await users(client, team.admin, method="phone")) == ["Cem Worker"]
+    assert (await users(client, team.admin, method="id"))["methods"] == {"email": 1, "id": 2, "phone": 1}  # the counts stay whole
+    # with a quick filter and a search
+    await assign(team.bek, team.staff)
+    assert names(await users(client, team.admin, method="id", filter="no_staff")) == ["Dan Worker"]
+    assert names(await users(client, team.admin, method="id", q="bek")) == ["Bek Worker"]
+    assert names(await users(client, team.admin, method="nonsense")) == ["Ali Worker", "Bek Worker", "Cem Worker", "Dan Worker"]
+    # the Unique ID is searched like a phone number: the one last used, not an earlier one
+    assert names(await users(client, team.admin, q="25177")) == ["Bek Worker"]
+    assert names(await users(client, team.admin, q="25100")) == []
+    # a worker who links an email after working with a Unique ID is under both
+    await link(team.bek, "cam-02@example.com")
+    assert names(await users(client, team.admin, method="email")) == ["Ali Worker", "Bek Worker"]
+    assert (await users(client, team.admin))["methods"] == {"email": 2, "id": 2, "phone": 1}
+
+
+async def test_the_profile_keeps_a_company_workers_unique_id_after_their_login_ended(client, team):
+    await company_login(team.bek, "25177", ago=timedelta(hours=2))
+    body = (await client.get(f"/api/users/{team.bek.id}", headers=auth(team.admin))).json()
+    assert body["entity_id"] is None and body["entity_last"]["id"] == "25177" and not body["actions"]["entity_logout"]
+    await company_login(team.cem, "30012")  # logged in now: shown as before
+    body = (await client.get(f"/api/users/{team.cem.id}", headers=auth(team.admin))).json()
+    assert body["entity_id"] == "30012" and body["entity_last"] is None and body["actions"]["entity_logout"]
+    body = (await client.get(f"/api/users/{team.ali.id}", headers=auth(team.admin))).json()
+    assert body["entity_id"] is None and body["entity_last"] is None
+
+
+async def test_the_staff_list_and_the_admins_list(client, team):
     await add_rate(60_000)
     await add_recording(CAM, 60)
     await assign(team.bek, team.staff)
     await assign(team.cem, team.admin)
     body = await users(client, team.admin, tab="staff")
     rows = {r["name"]: r for r in body["rows"]}
-    assert set(rows) == {"Sam Staff", "Sara Staff", "Ada Admin", "Adam Admin", "Boss Super"}  # USR-5
-    assert rows["Ada Admin"]["role"] == "admin"
+    assert list(rows) == ["Sam Staff", "Sara Staff"] and body["tab"] == "staff"  # USR-5: Staff only
     sam = rows["Sam Staff"]  # USR-6: workers, their phones, total remaining owed to them
-    assert (sam["workers"], sam["phones"], sam["remaining"]) == (2, 1, 60_000)
-    assert (rows["Ada Admin"]["workers"], rows["Sara Staff"]["workers"]) == (1, 0)
+    assert sam["team"] == {"workers": 2, "phones": 1, "remaining": 60_000} and sam["role"] == "staff"
+    assert rows["Sara Staff"]["team"]["workers"] == 0
+    assert not sam["not_linked"] and not sam["no_staff"]  # staff who don't record are not flagged
+    body = await users(client, team.admin, tab="admins")
+    rows = {r["name"]: r for r in body["rows"]}
+    assert {n: r["role"] for n, r in rows.items()} == {"Ada Admin": "admin", "Adam Admin": "admin", "Boss Super": "super_admin"}
+    assert rows["Ada Admin"]["team"] == {"workers": 1, "phones": 0, "remaining": 0}
+    # an Admin who also records: their own email, money and staff member are on their row
+    await link(team.admin2, "cam-09@example.com")
+    await add_recording("cam-09@example.com", 30)
+    adam = {r["name"]: r for r in (await users(client, team.admin, tab="admins"))["rows"]}["Adam Admin"]
+    assert (adam["linked"], adam["remaining"], adam["no_staff"]) == (True, 30_000, True)
+    assert [r["name"] for r in (await users(client, team.admin, tab="admins"))["rows"]][0] == "Adam Admin"  # attention first
+    assert (await users(client, team.admin, tab="nonsense"))["tab"] == "workers"
 
 
 async def test_the_profile(client, team):

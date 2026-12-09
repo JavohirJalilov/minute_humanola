@@ -27,8 +27,12 @@ async def test_an_admin_records_earns_and_is_paid_like_a_worker(client, team, ma
     assert (await client.post(f"/api/transfers/{r.json()['id']}/accept", headers=auth(me))).status_code == 200
     money = (await client.get("/api/payments/me", headers=auth(me))).json()
     assert money["summary"]["paid"] == 36_000 and money["summary"]["remaining"] == 0
-    # shows up as a worker in Users and in the UseMinute account list
+    # shows up in Users among the Admins, with what they earned, and in a search over everyone
+    people = (await client.get("/api/users", params={"q": me.full_name, "tab": "admins"}, headers=auth(team.boss))).json()
+    assert [(p["id"], p["linked"], p["remaining"]) for p in people["rows"]] == [(me.id, True, 0)]
     people = (await client.get("/api/users", params={"q": me.full_name}, headers=auth(team.boss))).json()
+    assert people["rows"] == [] and people["found"] == {"workers": 0, "staff": 0, "admins": 1}
+    people = (await client.get("/api/users", params={"q": me.full_name, "tab": "all"}, headers=auth(team.boss))).json()
     assert me.id in [p["id"] for p in people["rows"]]
 
 

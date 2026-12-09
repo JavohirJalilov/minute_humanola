@@ -1,65 +1,77 @@
-/* Users (section 6, Admins): the Workers and Staff lists, a person's profile and what can be changed
+/* Users (section 6, Admins): the Workers, Staff and Admins lists, a person's profile and what can be changed
    there. The server checks every action again (ROLE-5); buttons only appear when it says they are allowed. */
 (function () {
   "use strict";
   const { t, esc } = App;
 
+  // Everyone is in one list, by their role; Super Admins are with the Admins
+  const TABS = [["workers", "Workers · {count}"], ["staff", "Staff · {count}"], ["admins", "Admins · {count}"]];
+  // How a worker signed in: with their UseMinute email, a Unique ID, or only the phone number they registered with
+  const METHODS = [["email", "Email"], ["id", "Unique ID"], ["phone", "Phone number"]];
   const FILTERS = [["switch", "Email switch"], ["not_linked", "Not linked"], ["no_staff", "No staff"], ["owed", "Owed money"], ["blocked", "Blocked"]];
+  const known = (list, key) => (list.some(([k]) => k === key) ? key : "");
 
   function listQuery() {
     const q = App.query();
-    return { tab: q.tab === "staff" ? "staff" : "workers", filter: q.filter || "" };
+    return { tab: known(TABS, q.tab) || "workers", method: known(METHODS, q.method), filter: known(FILTERS, q.filter) };
   }
+  /** The list's address with some of tab, method and filter changed; another tab starts without filters */
+  function listHref(change) {
+    const now = listQuery(), to = change.tab && change.tab !== now.tab ? { tab: change.tab } : { ...now, ...change };
+    const parts = [to.tab !== "workers" ? "tab=" + to.tab : "", to.method ? "method=" + to.method : "", to.filter ? "filter=" + to.filter : ""].filter(Boolean);
+    return "#/users" + (parts.length ? "?" + parts.join("&") : "");
+  }
+  const tabLabel = (key, count) => t(TABS.find(([k]) => k === key)[1], { count });
 
-  function workerRow(r) {
-    const phone = r.phones ? t("1 phone") : t("No phone");
+  function row(r) {
+    // how they signed in, on its own line: beside the phone number it breaks in the middle on a narrow screen
+    const how = [r.linked ? t("Email") : "", r.entity_id ? `${t("Unique ID")} ${r.entity_id}` : ""].filter(Boolean).join(" · ");
     const flags = [r.switch ? App.chip(t("Email switch"), "wait") : "", r.not_linked ? App.chip(t("Not linked"), "wait") : "", r.no_staff ? App.chip(t("No staff"), "wait") : "", r.blocked ? App.chip(t("Blocked"), "bad") : ""].join("");
     const money = r.overpaid ? t("Overpaid {amount}", { amount: App.money(r.overpaid) }) : r.remaining ? t("Owed {amount}", { amount: App.money(r.remaining) }) : "";
-    const tail = [money, r.staff ? t("Staff: {name}", { name: r.staff.name }) : ""].filter(Boolean).join(" · ");
-    return `<a class="item" href="#/users/${r.id}"><div style="display:flex;gap:12px;align-items:center;min-width:0;flex:1">
-        <div class="avatar" aria-hidden="true">${esc(App.initials(r.name))}</div>
-        <div class="main"><b>${esc(r.name)} ${App.roleBadge(r.role)}</b><span class="mono">${esc(r.phone_masked)} · ${esc(phone)}</span>
-          ${tail ? `<span>${esc(tail)}</span>` : ""}</div></div>
-      <div class="end">${flags}</div></a>`;
-  }
-  function staffRow(r) {
+    const own = [money, r.staff ? t("Staff: {name}", { name: r.staff.name }) : ""].filter(Boolean).join(" · ");
+    // Staff, and Admins who have workers: the workers they answer for, and what those are still owed
+    const led = r.team && (r.role === "staff" || r.team.workers > 0);
+    const team = led ? t("{workers} workers · {phones} phones", { workers: r.team.workers, phones: r.team.phones }) : "";
     return `<a class="item" href="#/users/${r.id}"><div style="display:flex;gap:12px;align-items:center;min-width:0;flex:1">
         <div class="avatar" aria-hidden="true">${esc(App.initials(r.name))}</div>
         <div class="main"><b>${esc(r.name)} ${App.roleBadge(r.role)}</b><span class="mono">${esc(r.phone_masked)}</span>
-          <span>${esc(t("{workers} workers · {phones} phones", { workers: r.workers, phones: r.phones }))}</span></div></div>
-      <div class="end"><span class="mono" style="font-size:12px">${esc(App.money(r.remaining))}</span>${r.blocked ? App.chip(t("Blocked"), "bad") : ""}</div></a>`;
+          ${how ? `<span class="mono">${esc(how)}</span>` : ""}${team ? `<span>${esc(team)}</span>` : ""}${own ? `<span>${esc(own)}</span>` : ""}</div></div>
+      <div class="end">${led ? `<span class="mono" style="font-size:12px">${esc(App.money(r.team.remaining))}</span>` : ""}${flags}</div></a>`;
   }
   function rows(d) {
-    if (!d.rows.length) return App.empty(t("Nobody matches."));
-    let html = `<div class="list">${d.rows.map(d.tab === "staff" ? staffRow : workerRow).join("")}</div>`;
+    let html = d.rows.length ? `<div class="list">${d.rows.map(row).join("")}</div>` : App.empty(t("Nobody matches."));
     if (d.total > d.rows.length) html += `<button class="btn ghost" data-act="more-users">${esc(t("Show more ({count} left)", { count: d.total - d.rows.length }))}</button>`;
+    // A search looks in this list only: say where else the name was found
+    const also = d.found ? TABS.filter(([k]) => k !== d.tab && d.found[k]) : [];
+    if (also.length) {
+      html += `<p class="note">${esc(t("Also found in:"))} ${also.map(([k]) => `<a class="linkbtn" href="${listHref({ tab: k })}">${esc(tabLabel(k, d.found[k]))}</a>`).join(" · ")}</p>`;
+    }
     return html;
   }
   async function load(q, offset = 0) {
-    const { tab, filter } = listQuery();
-    return App.get("/users", { tab, filter, q, offset, limit: 100 });
+    return App.get("/users", { ...listQuery(), q, offset, limit: 100 });
   }
+  const pills = (list, counts, name, chosen) => `<div class="scroll-x">${list.map(([k, label]) => {
+    const on = chosen === k;
+    return `<a class="pill" style="display:inline-flex;align-items:center;text-decoration:none" href="${listHref({ [name]: on ? "" : k })}" aria-pressed="${on}">${esc(t(label))} · ${counts[k]}</a>`;
+  }).join("")}</div>`;
 
   App.page("users", {
     section: "users",
     async render() {
-      const { tab, filter } = listQuery();
+      const { tab, method, filter } = listQuery();
       const q = App.cache.usersQ || "";
       const d = await load(q);
       App.cache.users = d;
+      App.cache.usersList = listHref({}); // where a profile's Back returns to
       // APP-3: Settings opens from the gear at the top of Users
       let html = App.head(t("03 — Users"), t("People"), `<a class="iconbtn" href="#/settings" aria-label="${esc(t("Settings"))}">${App.icon("gear", "sm")}</a>`);
-      html += App.tabs([
-        { key: "workers", href: "#/users", label: t("Workers · {count}", { count: d.counts.workers }) },
-        { key: "staff", href: "#/users?tab=staff", label: t("Staff · {count}", { count: d.counts.staff }) },
-      ], tab);
+      html += App.tabs(TABS.map(([key]) => ({ key, href: listHref({ tab: key }), label: tabLabel(key, d.counts[key]) })), tab);
       html += `<label class="search">${App.icon("search", "sm")}<input type="search" data-search="users" value="${esc(q)}"
-        placeholder="${esc(t(tab === "staff" ? "Name or phone" : "Name, phone or email"))}" aria-label="${esc(t("Search people"))}"></label>`;
+        placeholder="${esc(t("Name, phone, email or Unique ID"))}" aria-label="${esc(t("Search people"))}"></label>`;
       if (tab === "workers") {
-        html += `<div class="scroll-x">${FILTERS.map(([k, label]) => {
-          const on = filter === k, href = on ? "#/users" : `#/users?filter=${k}`;
-          return `<a class="pill" style="display:inline-flex;align-items:center;text-decoration:none" href="${href}" aria-pressed="${on}">${esc(t(label))} · ${d.filters[k]}</a>`;
-        }).join("")}</div>`;
+        html += `<div class="filters"><span class="eyebrow">${esc(t("Signed in with"))}</span>${pills(METHODS, d.methods, "method", method)}</div>`;
+        html += `<div class="filters"><span class="eyebrow">${esc(t("Needs attention"))}</span>${pills(FILTERS, d.filters, "filter", filter)}</div>`;
       }
       html += `<div id="results" style="display:flex;flex-direction:column;gap:10px">${rows(d)}</div>`;
       html += App.note(App.synced(d.synced_at));
@@ -83,7 +95,7 @@
 
   App.page("users/:id", {
     section: "users",
-    back: () => "#/users",
+    back: () => App.cache.usersList || "#/users",
     async render(p) {
       const d = await App.get(`/users/${p.id}`);
       App.cache.profile = d;
@@ -96,6 +108,7 @@
         <dt>${esc(t("Role"))}</dt><dd>${esc(App.roleName(u.role))}</dd>
         <dt>${esc(t("UseMinute email"))}</dt><dd>${d.email ? `<span class="mono">${esc(d.email)}</span>${d.account_active === false ? " " + App.chip(t("Off on UseMinute"), "bad") : ""}<br><small class="muted">${esc(t("linked {date}", { date: App.moment(d.linked_at) }))}</small>` : `<span class="muted">${esc(t("Not linked"))}</span>`}</dd>
         ${d.entity_id ? `<dt>${esc(t("Unique ID"))}</dt><dd><span class="mono">${esc(d.entity_id)}</span> ${App.chip(t("Company worker"), "n")}<br><small class="muted">${esc(t("logged in {date}", { date: App.moment(d.entity_linked_at) }))}</small></dd>` : ""}
+        ${d.entity_last ? `<dt>${esc(t("Unique ID"))}</dt><dd><span class="mono">${esc(d.entity_last.id)}</span> ${App.chip(t("Company worker"), "n")}<br><small class="muted">${esc(t("last logged in {date}", { date: App.moment(d.entity_last.linked_at) }))}</small></dd>` : ""}
         <dt>${esc(t("Staff member"))}</dt><dd>${d.staff ? esc(d.staff.name) : `<span class="c-pen">${esc(t("No staff assigned"))}</span>`}</dd>
         ${d.workers ? `<dt>${esc(t("Workers"))}</dt><dd>${d.workers}</dd>` : ""}
       </dl></div>`;

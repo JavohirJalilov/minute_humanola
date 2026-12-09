@@ -209,7 +209,7 @@
       const suggest = async () => {
         const q = f.worker_q.value.trim(), mine = ++seq;
         if (!q) { picks.classList.add("hidden"); return; }
-        const d = await App.get("/users", { tab: "workers", q, limit: 8 });
+        const d = await App.get("/users", { tab: "all", q, limit: 8 });
         if (mine !== seq) return; // an older answer arriving late
         picks.innerHTML = d.rows.length ? d.rows.map((r) => `<button type="button" class="item" data-pick="${r.id}" data-name="${esc(r.name)}" data-phone="${esc(r.phone_masked)}">
             <span class="avatar" aria-hidden="true">${esc(App.initials(r.name))}</span>

@@ -129,6 +129,8 @@ async def test_open_the_users_section(client, team, role, expected):
     me = actor(team, role)
     allowed(await client.get("/api/users", headers=auth(me)), expected)  # APP-2: the server refuses its data too
     allowed(await client.get("/api/users", params={"tab": "staff"}, headers=auth(me)), expected)
+    allowed(await client.get("/api/users", params={"tab": "admins"}, headers=auth(me)), expected)
+    allowed(await client.get("/api/users", params={"tab": "all"}, headers=auth(me)), expected)
     allowed(await client.get(f"/api/users/{team.cem.id}", headers=auth(me)), expected)
     allowed(await client.get("/api/staff-options", headers=auth(me)), expected)
     sections = (await client.get("/api/me", headers=auth(me))).json()["sections"]
