@@ -121,8 +121,11 @@ async def progress(session: AsyncSession, settings: Settings, user: User, start:
     info = {}
     if owned:
         info = {p.email: p for p in await session.scalars(select(Phone).where(Phone.email.in_([o.email for o in owned])))}
-    phones = []
-    for o in owned:
+    phones, listed = [], set()
+    for o in owned:  # the current one first
+        if o.email in listed:
+            continue  # a company phone they had twice: one card, with the time of both stretches
+        listed.add(o.email)
         p = info.get(o.email)
         phones.append({
             "email": o.email,  # the phone's ID
@@ -151,12 +154,12 @@ async def recording_days(session: AsyncSession, settings: Settings, user: User, 
     """A phone's recording days, newest first, each with its accepted, pending and rejected time and money.
     With `status`, only the days that have a recording of that status (each still with its whole split).
     The recordings of a day come from `recordings` with start = end = that day."""
-    owned = [o.email for o in (await amounts.owned_emails(session, [user.id])).get(user.id, [])]
-    emails = [e for e in owned if email is None or e == email]
+    owned = (await amounts.owned_emails(session, [user.id])).get(user.id, [])
+    emails = [o for o in owned if email is None or o.email == email]
     synced_at = iso(await doppi.last_updated(session))
     if not emails:
         return {"days": [], "has_more": False, "synced_at": synced_at}
-    where = [Recording.email.in_(emails)]
+    where = [amounts.recordings_of(emails)]
     if start is not None:
         where.append(Recording.day >= start)
     if end is not None:
@@ -189,11 +192,11 @@ async def recordings(session: AsyncSession, settings: Settings, user: User, *, e
                      start: date | None = None, end: date | None = None, status: str | None = None,
                      limit: int = 50, offset: int = 0) -> dict:
     """A phone's recordings, newest first: date, length, review status and UseMinute's reason for a rejection (PRG-6)."""
-    owned = [o.email for o in (await amounts.owned_emails(session, [user.id])).get(user.id, [])]
-    emails = [e for e in owned if email is None or e == email]
+    owned = (await amounts.owned_emails(session, [user.id])).get(user.id, [])
+    emails = [o for o in owned if email is None or o.email == email]
     if not emails:
         return {"recordings": [], "has_more": False, "synced_at": iso(await doppi.last_updated(session))}
-    q = select(Recording).where(Recording.email.in_(emails))
+    q = select(Recording).where(amounts.recordings_of(emails))
     if start is not None:
         q = q.where(Recording.day >= start)
     if end is not None:

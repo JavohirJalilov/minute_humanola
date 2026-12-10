@@ -225,7 +225,7 @@ async def decide_switch(session: AsyncSession, settings: Settings, actor: User, 
         raise AppError("switch_not_found", "There is no request waiting", 409)
     link = await linking.current_link(session, target.id)
     if approve and link is not None:
-        await linking.release(session, link, actor.id, outcome="approved", carry_invite=True)
+        await linking.release(session, link, actor.id, outcome="approved")
         audit.record(session, actor.id, "link.removed", target_user_id=target.id, entity="link", entity_id=link.id,
                      email=link.email, keep_recordings=True, switch_request=request.id)
     else:

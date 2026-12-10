@@ -1,4 +1,4 @@
-"""Registration in the bot chat (section 4): a full name, then a phone number."""
+"""Registration in the bot chat (section 4): a first name, a last name, then a phone number."""
 
 import re
 import unicodedata
@@ -13,6 +13,7 @@ from backend.models import User
 from backend.services import audit
 
 NAME_MIN, NAME_MAX = 2, 128
+PART_MAX = 64  # a first name or a last name by itself
 LANGUAGES = ("uz", "ru", "en")
 # Characters a name may have besides letters: O'g'li, Mirzo-Ulug'bek, A. Navoiy
 NAME_PUNCTUATION = set(" -‐‑–'’‘ʻʼ`.")
@@ -40,6 +41,21 @@ def clean_name(text: str | None) -> str:
     if len(words) < 2:
         raise AppError("name_words", "Please send both your first name and your last name.")
     return name
+
+
+def clean_name_part(text: str | None) -> str:
+    """A first name or a last name, each asked by itself: 1 to 64 characters after trimming extra spaces,
+    letters only, not a command. The two together are the full name (clean_name)."""
+    raw = text or ""
+    if raw.lstrip().startswith("/"):
+        raise AppError("name_command", "That is a command, not a name.")
+    part = " ".join(unicodedata.normalize("NFC", raw).split())
+    if not 1 <= len(part) <= PART_MAX:
+        raise AppError("name_length", "A name is up to 64 characters.")
+    if any(not (ch in NAME_PUNCTUATION or unicodedata.category(ch)[0] in "LM") for ch in part) \
+            or not any(unicodedata.category(ch)[0] == "L" for ch in part):
+        raise AppError("name_chars", "A name has only letters.")
+    return part
 
 
 def clean_phone(text: str | None) -> str:

@@ -14,10 +14,16 @@ PROFILE = {"first_name": "Aziz", "last_name": "Karimov", "username": "aziz_k", "
 
 async def begin(chat, telegram_id: int, device: str = "iphone") -> None:
     """Press Start from a Telegram set to English, so the tests can read the bot's answers, say which
-    phone and that the Minute Data app is installed: the bot now asks for the name."""
+    phone and that the Minute Data app is installed: the bot now asks for the first name."""
     await chat.say(telegram_id, "/start", **PROFILE)
     await chat.tap(telegram_id, f"dev:{device}", **PROFILE)
     await chat.tap(telegram_id, f"inst:{device}", **PROFILE)
+
+
+async def name(chat, telegram_id: int, first: str = "Aziz", last: str = "Karimov", **user) -> None:
+    """The first name, then the last name: the bot now asks for the phone number."""
+    await chat.say(telegram_id, first, **(user or PROFILE))
+    await chat.say(telegram_id, last, **(user or PROFILE))
 
 
 async def the_user(telegram_id: int) -> User | None:
@@ -52,12 +58,17 @@ async def test_start_phone_app_name_number_registers_a_worker(chat, client):
 
     await chat.tap(7, "inst:iphone", **PROFILE)
     question = chat.telegram.last(7)
-    assert "first and last name" in question["text"]
-    assert [b["text"] for b in buttons_of(question)] == ["Aziz Karimov"]  # ONB-2: one-tap suggestion
+    assert "first name" in question["text"]
+    assert [b["text"] for b in buttons_of(question)] == ["Aziz"]  # ONB-2: one-tap suggestion
 
-    await chat.say(7, "  Aziz   Karimov ", **PROFILE)
+    await chat.say(7, "  Aziz ", **PROFILE)
+    question = chat.telegram.last(7)
+    assert "last name" in question["text"] and [b["text"] for b in buttons_of(question)] == ["Karimov"]
+    assert await the_user(7) is None
+
+    await chat.say(7, " Karimov  ", **PROFILE)
     ask_phone = chat.telegram.last(7)
-    assert "phone number" in ask_phone["text"]
+    assert "Thanks, Aziz Karimov" in ask_phone["text"] and "phone number" in ask_phone["text"]
     assert buttons_of(ask_phone)[0]["request_contact"] is True  # the Share phone number button
 
     await chat.share_contact(7, "998901234567", **PROFILE)
@@ -75,21 +86,44 @@ async def test_start_phone_app_name_number_registers_a_worker(chat, client):
     assert r.status_code == 200 and r.json()["user"]["role"] == "worker" and r.json()["start"] == "progress"
 
 
-async def test_typed_phone_is_stored_as_unverified(chat):
+async def test_a_typed_phone_number_is_not_taken(chat):
+    """Only the Share button: it sends the number of their own Telegram, a typed one could be anybody's."""
     await begin(chat, 8)
-    await chat.say(8, "Aziz Karimov", **PROFILE)
-    await chat.say(8, "90 123-45 (67)", **PROFILE)  # ONB-4: 9 digits = an Uzbek number
+    await name(chat, 8)
+    for text in ("90 123-45 (67)", "+998 90 123 45 67"):
+        await chat.say(8, text, **PROFILE)
+        last = chat.telegram.last(8)
+        assert "with the button below" in last["text"] and buttons_of(last)[0]["request_contact"]
+    assert await the_user(8) is None
+    await chat.share_contact(8, "+998 90 123 45 67", **PROFILE)
     user = await the_user(8)
-    assert user.phone == "+998901234567" and user.phone_verified is False  # ONB-5
+    assert user.phone == "+998901234567" and user.phone_verified is True  # ONB-5
 
 
 async def test_registration_is_audited(chat):
     await begin(chat, 8)
-    await chat.say(8, "Aziz Karimov", **PROFILE)
-    await chat.say(8, "+998 90 123 45 67", **PROFILE)
+    await name(chat, 8)
+    await chat.share_contact(8, "998901234567", **PROFILE)
     async with db.ReadSession() as s:
         entry = await s.scalar(select(AuditLog).where(AuditLog.action == "user.registered"))
-    assert entry is not None and entry.details == {"phone_verified": False, "device": "iphone"}  # and the phone they said
+    assert entry is not None and entry.details == {"phone_verified": True, "device": "iphone"}  # and the phone they said
+
+
+@pytest.mark.parametrize("text, code", [
+    ("", "name_length"), ("x" * 65, "name_length"), ("Aziz2", "name_chars"), ("@ziz", "name_chars"), ("- -", "name_chars"),
+    ("/Aziz", "name_command"),
+])
+def test_first_and_last_names_that_are_refused(text, code):
+    with pytest.raises(AppError) as e:
+        registration.clean_name_part(text)
+    assert e.value.code == code
+
+
+@pytest.mark.parametrize("text, part", [
+    ("  Aziz ", "Aziz"), ("O'g'iloy", "O'g'iloy"), ("Mirzo-Ulug'bek  qizi", "Mirzo-Ulug'bek qizi"), ("Каримов", "Каримов"), ("x" * 64, "x" * 64),
+])
+def test_first_and_last_names_that_are_accepted(text, part):
+    assert registration.clean_name_part(text) == part
 
 
 # ---- each rule
@@ -141,44 +175,52 @@ def test_phones_that_are_refused(text):
 
 async def test_invalid_name_repeats_the_question(chat):
     await begin(chat, 7)
-    await chat.say(7, "Aziz", **PROFILE)
-    assert "first name and your last name" in chat.telegram.last(7)["text"]  # ONB-6
+    await chat.say(7, "Aziz 2", **PROFILE)
+    assert chat.telegram.last(7)["text"] == "A name has only letters. Please send your first name."  # ONB-6
     await chat.send_photo(7, **PROFILE)
-    assert "as a text message" in chat.telegram.last(7)["text"]  # ONB-1: text only
+    assert "first name as a text message" in chat.telegram.last(7)["text"]  # ONB-1: text only
+    await chat.share_contact(7, "998901234567", **PROFILE)  # not yet
+    assert "first name as a text message" in chat.telegram.last(7)["text"]
     await chat.say(7, "/skip", **PROFILE)
-    assert "command, not a name" in chat.telegram.last(7)["text"]  # ONB-1, and there is no Skip (ONB-6)
+    assert chat.telegram.last(7)["text"] == "That is a command, not a name. Please send your first name."  # no Skip (ONB-6)
+    await chat.say(7, "Aziz", **PROFILE)
+    assert "last name" in chat.telegram.last(7)["text"]
+    await chat.say(7, "x" * 65, **PROFILE)
+    assert chat.telegram.last(7)["text"] == "A name is up to 64 characters. Please send your last name."
+    await chat.send_photo(7, **PROFILE)
+    assert "last name as a text message" in chat.telegram.last(7)["text"]
     assert await the_user(7) is None
-    await chat.say(7, "Aziz Karimov", **PROFILE)
+    await chat.say(7, "Karimov", **PROFILE)
     assert "phone number" in chat.telegram.last(7)["text"]
 
 
 async def test_someone_elses_contact_is_refused(chat):
     await begin(chat, 7)
-    await chat.say(7, "Aziz Karimov", **PROFILE)
+    await name(chat, 7)
     await chat.share_contact(7, "998901234567", owner_id=555, **PROFILE)  # ONB-3: a forwarded contact
     assert "your own" in chat.telegram.last(7)["text"]
     assert await the_user(7) is None
 
 
-async def test_invalid_phone_repeats_the_question(chat):
+async def test_anything_but_the_share_button_repeats_the_phone_question(chat):
     await begin(chat, 7)
-    await chat.say(7, "Aziz Karimov", **PROFILE)
-    await chat.say(7, "12345", **PROFILE)
-    last = chat.telegram.last(7)
-    assert "doesn't look like a phone number" in last["text"] and buttons_of(last)[0]["request_contact"]
-    await chat.say(7, "/skip", **PROFILE)  # no Skip at this step either
-    assert "phone number" in chat.telegram.last(7)["text"]
+    await name(chat, 7)
+    for send in (lambda: chat.say(7, "12345", **PROFILE), lambda: chat.send_photo(7, **PROFILE),
+                 lambda: chat.say(7, "/skip", **PROFILE)):  # no Skip at this step either
+        await send()
+        last = chat.telegram.last(7)
+        assert last["text"] == "Please share your phone number with the button below." and buttons_of(last)[0]["request_contact"]
     assert await the_user(7) is None
 
 
 async def test_phone_of_another_account_is_refused(chat):
     other = await add_user(50, "Other Person")
     await begin(chat, 7)
-    await chat.say(7, "Aziz Karimov", **PROFILE)
-    await chat.say(7, other.phone, **PROFILE)
+    await name(chat, 7)
+    await chat.share_contact(7, other.phone, **PROFILE)
     assert "already used by another account" in chat.telegram.last(7)["text"]  # ONB-7
     assert await the_user(7) is None
-    await chat.say(7, "+998 90 000 00 01", **PROFILE)  # still on the phone step
+    await chat.share_contact(7, "+998 90 000 00 01", **PROFILE)  # still on the phone step
     assert (await the_user(7)).phone == "+998900000001"
 
 
@@ -193,18 +235,19 @@ async def test_start_again_after_registering_greets_by_name(chat):
 
 async def test_start_in_the_middle_restarts_from_the_phone_they_have(chat):
     await begin(chat, 7)
-    await chat.say(7, "Wrong Person", **PROFILE)
+    await name(chat, 7, "Wrong", "Person")
     assert "phone number" in chat.telegram.last(7)["text"]
     await chat.say(7, "/start", **PROFILE)  # ONB-9
     welcome, which = chat.telegram.messages(7)[-2:]
     assert welcome["reply_markup"] == {"remove_keyboard": True}  # the Share phone number button goes away
     assert "Which phone" in which["text"]
-    await chat.say(7, "Aziz Karimov", **PROFILE)  # not yet: the phone comes first
+    await chat.say(7, "Aziz", **PROFILE)  # not yet: the phone comes first
     assert "Which phone" in chat.telegram.last(7)["text"] and await the_user(7) is None
     await chat.tap(7, "dev:galaxy", **PROFILE)
     await chat.tap(7, "inst:galaxy", **PROFILE)
-    await chat.say(7, "Aziz Karimov", **PROFILE)
-    await chat.say(7, "901234567", **PROFILE)
+    assert "first name" in chat.telegram.last(7)["text"]  # the name of the earlier try is forgotten
+    await name(chat, 7)
+    await chat.share_contact(7, "998901234567", **PROFILE)
     assert (await the_user(7)).full_name == "Aziz Karimov"
 
 
@@ -222,8 +265,8 @@ async def test_each_supported_phone_gets_the_app_from_its_own_store(chat, device
     download, installed = buttons_of(chat.telegram.last(7))
     assert download["url"] == store and installed["callback_data"] == f"inst:{device}"
     await chat.tap(7, f"inst:{device}", **PROFILE)
-    await chat.say(7, "Aziz Karimov", **PROFILE)
-    await chat.say(7, "901234567", **PROFILE)
+    await name(chat, 7)
+    await chat.share_contact(7, "998901234567", **PROFILE)
     async with db.ReadSession() as s:
         entry = await s.scalar(select(AuditLog).where(AuditLog.action == "user.registered"))
     assert (await the_user(7)) is not None and entry.details["device"] == device
@@ -255,9 +298,9 @@ async def test_a_company_worker_registers_whatever_their_own_phone(chat):
     assert "cannot proceed" in chat.telegram.last(7)["text"]
     await chat.tap(7, "dev:company", **PROFILE)  # ... but that is not what they record with
     question = chat.telegram.last(7)
-    assert "first and last name" in question["text"] and [b["text"] for b in buttons_of(question)] == ["Aziz Karimov"]
+    assert "first name" in question["text"] and [b["text"] for b in buttons_of(question)] == ["Aziz"]
     assert not any("Minute Data" in text for text in chat.telegram.texts(7))  # the app was never brought up
-    await chat.say(7, "Aziz Karimov", **PROFILE)
+    await name(chat, 7)
     await chat.share_contact(7, "998901234567", **PROFILE)
     assert "You are registered, Aziz Karimov" in chat.telegram.messages(7)[-2]["text"]
     async with db.ReadSession() as s:
@@ -275,12 +318,15 @@ async def test_the_name_is_not_asked_before_the_app_is_installed(chat):
         assert "Minute Data" in again["text"] and [b.get("callback_data") for b in buttons_of(again)] == [None, "inst:iphone"]
     assert await the_user(7) is None
     await chat.tap(7, "inst:iphone", **PROFILE)
-    assert "first and last name" in chat.telegram.last(7)["text"]
-    # the button tapped again after the name was given: the name is kept
-    await chat.say(7, "Aziz Karimov", **PROFILE)
+    assert "first name" in chat.telegram.last(7)["text"]
+    # the button tapped again after a name was given: the name is kept
+    await chat.say(7, "Aziz", **PROFILE)
+    await chat.tap(7, "inst:iphone", **PROFILE)
+    assert "last name" in chat.telegram.last(7)["text"]
+    await chat.say(7, "Karimov", **PROFILE)
     await chat.tap(7, "inst:iphone", **PROFILE)
     assert "Thanks, Aziz Karimov" in chat.telegram.last(7)["text"]
-    await chat.say(7, "901234567", **PROFILE)
+    await chat.share_contact(7, "998901234567", **PROFILE)
     assert (await the_user(7)).full_name == "Aziz Karimov"
 
 
@@ -292,11 +338,11 @@ async def test_a_button_of_the_registration_does_nothing_to_a_registered_person(
         assert "Hello, Aziz Karimov" in last["text"] and buttons_of(last)[0]["web_app"]
 
 
-@pytest.mark.parametrize("language, which, company, refusal, app, name", [
-    ("ru", "Какой у вас телефон", "Сотрудник компании", "К сожалению", "Minute Data", "имя и фамилию"),
-    ("uz", "Telefoningiz qaysi", "Kompaniya xodimi", "Afsuski", "Minute Data", "ism va familiyangizni"),
+@pytest.mark.parametrize("language, which, company, refusal, app, asked", [
+    ("ru", "Какой у вас телефон", "Сотрудник компании", "К сожалению", "Minute Data", ("своё <b>имя</b>", "<b>фамилию</b>", "кнопкой ниже")),
+    ("uz", "Telefoningiz qaysi", "Kompaniya xodimi", "Afsuski", "Minute Data", ("<b>ismingizni</b>", "<b>familiyangizni</b>", "tugma orqali")),
 ])
-async def test_the_new_steps_speak_uzbek_and_russian(chat, language, which, company, refusal, app, name):
+async def test_the_new_steps_speak_uzbek_and_russian(chat, language, which, company, refusal, app, asked):
     person = {"first_name": "Aziz", "last_name": "Karimov", "language_code": language}
     await chat.say(7, "/start", **person)
     question = chat.telegram.last(7)
@@ -309,7 +355,13 @@ async def test_the_new_steps_speak_uzbek_and_russian(chat, language, which, comp
     install = chat.telegram.last(7)
     assert app in install["text"] and all("Download" not in b["text"] and "installed" not in b["text"] for b in buttons_of(install))
     await chat.tap(7, "inst:galaxy", **person)
-    assert name in chat.telegram.last(7)["text"]
+    assert asked[0] in chat.telegram.last(7)["text"]
+    await chat.say(7, "Aziz", **person)
+    assert asked[1] in chat.telegram.last(7)["text"]
+    await chat.say(7, "Karimov", **person)
+    assert asked[2] in chat.telegram.last(7)["text"]
+    await chat.say(7, "901234567", **person)  # typed: the button is asked for again
+    assert asked[2] in chat.telegram.last(7)["text"] and await the_user(7) is None
 
 
 async def test_language_follows_telegram_and_can_be_changed(chat):
@@ -327,9 +379,13 @@ async def test_language_follows_telegram_and_can_be_changed(chat):
     assert "Установите его на телефон" in chat.telegram.last(8)["text"]
     await chat.tap(8, "lang:en", first_name="Aziz", last_name="Karimov", language_code="de")
     await chat.tap(8, "inst:pixel", first_name="Aziz", last_name="Karimov", language_code="de")
-    assert "first and last name" in chat.telegram.last(8)["text"]
-    await chat.say(8, "Aziz Karimov", language_code="de")
-    await chat.say(8, "901234567", language_code="de")
+    assert "first name" in chat.telegram.last(8)["text"]
+    await chat.say(8, "Aziz", language_code="de")
+    await chat.tap(8, "lang:ru", first_name="Aziz", last_name="Karimov", language_code="de")
+    assert "<b>фамилию</b>" in chat.telegram.last(8)["text"]  # the last name is asked again, in Russian
+    await chat.tap(8, "lang:en", first_name="Aziz", last_name="Karimov", language_code="de")
+    await chat.say(8, "Karimov", language_code="de")
+    await chat.share_contact(8, "998901234567", language_code="de")
     assert (await the_user(8)).language == "en"
 
 
@@ -361,8 +417,8 @@ async def test_blocked_person_is_told_access_is_disabled(chat, client):
 
 async def test_one_telegram_account_is_one_user(chat):
     await begin(chat, 7)
-    await chat.say(7, "Aziz Karimov", **PROFILE)
-    await chat.say(7, "901234567", **PROFILE)
+    await name(chat, 7)
+    await chat.share_contact(7, "998901234567", **PROFILE)
     r = await chat.backend.register(telegram_id=7, username=None, full_name="Someone Else", phone="+998900000009",
                                     phone_verified=False, language="uz")
     assert r["user"]["name"] == "Aziz Karimov"  # ONB-8: registering again changes nothing

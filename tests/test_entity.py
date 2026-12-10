@@ -98,7 +98,7 @@ async def test_wrong_unknown_and_taken_ids(client, team, report):
     assert r.status_code == 409 and r.json()["detail"]["code"] == "entity_taken"
     # ali has a UseMinute email: one way of logging in at a time
     assert (await login(client, team.ali, "888")).json()["detail"]["code"] == "email_linked"
-    r = await client.post("/api/link/invite", json={"code": "87GSGM84"}, headers=auth(team.bek))
+    r = await client.post("/api/link/email", json={"email": "cam-07@example.com"}, headers=auth(team.bek))
     assert r.json()["detail"]["code"] == "entity_linked"
 
 
@@ -132,11 +132,19 @@ async def test_five_wrong_ids_lock_the_form_for_a_while(client, team, report):
 
     clock.shift(entity.ID_LOCK + timedelta(seconds=1))
     assert (await login(client, team.bek, "778")).status_code == 200
-    # a right ID starts the count again
+    # a right ID doesn't start the count again: typing a known ID between guesses must not keep the lock away
     await client.post("/api/entity/logout", headers=auth(team.bek))
     for pid in ("990", "991", "992", "993"):
         assert (await login(client, team.bek, pid)).json()["detail"]["code"] == "entity_unknown"
     assert (await login(client, team.bek, "778")).status_code == 200
+    await client.post("/api/entity/logout", headers=auth(team.bek))
+    assert (await login(client, team.bek, "994")).json()["detail"]["code"] == "entity_locked"
+    # wrong IDs from long ago are forgotten: a typo now and then never adds up to a lock
+    clock.shift(entity.ID_LOCK + timedelta(seconds=1))
+    for pid in ("990", "991", "992", "993"):
+        assert (await login(client, team.bek, pid)).json()["detail"]["code"] == "entity_unknown"
+    clock.shift(entity.WRONG_FORGOTTEN + timedelta(seconds=1))
+    assert (await login(client, team.bek, "994")).json()["detail"]["code"] == "entity_unknown"
 
 
 async def test_log_out_and_an_admin_frees_an_id(client, team, report):

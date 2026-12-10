@@ -38,6 +38,9 @@ ID_LENGTH = (1, 12)
 # in a row lock the user's login form for a while (as wrong invite codes do, LNK-2)
 MAX_WRONG_IDS = 5
 ID_LOCK = timedelta(minutes=15)
+# Wrong IDs count together while each comes within this long of the one before. Logging in with a right
+# ID does not clear the count: otherwise one known ID, typed between guesses, would keep the lock away
+WRONG_FORGOTTEN = timedelta(hours=1)
 MS_PER_HOUR = 3_600_000
 
 
@@ -190,17 +193,20 @@ async def _must_not_be_locked(session: AsyncSession, user: User) -> None:
 
 
 async def _wrong_id(session: AsyncSession, user: User) -> None:
-    """Count an ID nobody has, or one that is somebody else's right now. The fifth in a row locks the form
-    (and is answered with that instead). Commits."""
+    """Count an ID nobody has, or one that is somebody else's right now. The fifth locks the form (and is
+    answered with that instead); a login in between doesn't start the count over. Commits."""
     attempt = await session.get(EntityAttempt, user.id)
     if attempt is None:
         attempt = EntityAttempt(user_id=user.id, wrong=0)
         session.add(attempt)
+    now = clock.now()
+    if attempt.wrong_at is not None and now - attempt.wrong_at > WRONG_FORGOTTEN:
+        attempt.wrong = 0
     attempt.wrong += 1
+    attempt.wrong_at = now
     if attempt.wrong < MAX_WRONG_IDS:
         await session.commit()
         return
-    now = clock.now()
     attempt.wrong, attempt.locked_until = 0, now + ID_LOCK
     audit.record(session, user.id, "entity.locked", target_user_id=user.id, entity="user", entity_id=user.id)
     await session.commit()
@@ -229,7 +235,6 @@ async def login(session: AsyncSession, settings: Settings, user: User, raw: str 
     pid = await check_login(session, settings, user, pid)  # again, in the write transaction
     link = EntityLink(user_id=user.id, participant_id=pid, linked_at=clock.now())
     session.add(link)
-    await session.execute(delete(EntityAttempt).where(EntityAttempt.user_id == user.id))
     await session.execute(delete(LinkProgress).where(LinkProgress.user_id == user.id))
     await store(session, pid, data)
     audit.record(session, user.id, "entity.login", target_user_id=user.id, entity="entity_link", participant_id=pid)

@@ -64,7 +64,7 @@ async def after_link(settings: Settings, user_id: int, email: str) -> None:
     async with db.WriteSession() as session:
         user = await session.get(User, user_id)
         if user is not None:
-            notify.linked(session, settings, user, email, await linking.recordings_found(session, email))
+            notify.linked(session, settings, user, email, await linking.recordings_found(session, user_id, email))
             await session.commit()
     outbox.wake()
 

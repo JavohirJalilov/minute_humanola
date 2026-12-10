@@ -39,30 +39,28 @@ TEXTS: dict[str, tuple[str, str]] = {
     ),
     "⬇️ Download Minute Data": ("⬇️ Minute Data ilovasini yuklab olish", "⬇️ Скачать Minute Data"),
     "✅ I have installed the app": ("✅ Ilovani o'rnatdim", "✅ Приложение установлено"),
-    "To register, send your <b>first and last name</b>.": (
-        "Ro'yxatdan o'tish uchun <b>ism va familiyangizni</b> yuboring.",
-        "Чтобы зарегистрироваться, отправьте <b>имя и фамилию</b>.",
-    ),
+    "To register, send your <b>first name</b>.": ("Ro'yxatdan o'tish uchun <b>ismingizni</b> yuboring.", "Чтобы зарегистрироваться, отправьте своё <b>имя</b>."),
+    "Now send your <b>last name</b>.": ("Endi <b>familiyangizni</b> yuboring.", "Теперь отправьте свою <b>фамилию</b>."),
+    "Please send your first name.": ("Iltimos, ismingizni yuboring.", "Пожалуйста, отправьте своё имя."),
+    "Please send your last name.": ("Iltimos, familiyangizni yuboring.", "Пожалуйста, отправьте свою фамилию."),
+    "Please send your first name as a text message.": ("Iltimos, ismingizni matnli xabar qilib yuboring.", "Пожалуйста, отправьте имя текстовым сообщением."),
+    "Please send your last name as a text message.": ("Iltimos, familiyangizni matnli xabar qilib yuboring.", "Пожалуйста, отправьте фамилию текстовым сообщением."),
     "If your Telegram name below is right, just tap it.": (
         "Agar quyidagi Telegram ismingiz to'g'ri bo'lsa, uni bosing.",
         "Если ваше имя из Telegram ниже верно, просто нажмите на него.",
     ),
-    "Please send your first and last name as a text message.": (
-        "Iltimos, ism va familiyangizni matnli xabar qilib yuboring.",
-        "Пожалуйста, отправьте имя и фамилию текстовым сообщением.",
-    ),
-    "Thanks, {name}! Now your <b>phone number</b>: tap the button below, or type it like +998 90 123 45 67.": (
-        "Rahmat, {name}! Endi <b>telefon raqamingiz</b>: quyidagi tugmani bosing yoki +998 90 123 45 67 ko'rinishida yozing.",
-        "Спасибо, {name}! Теперь <b>номер телефона</b>: нажмите кнопку ниже или напишите его в виде +998 90 123 45 67.",
+    "Thanks, {name}! Now share your <b>phone number</b> with the button below.": (
+        "Rahmat, {name}! Endi quyidagi tugma orqali <b>telefon raqamingizni</b> yuboring.",
+        "Спасибо, {name}! Теперь отправьте <b>номер телефона</b> кнопкой ниже.",
     ),
     "📱 Share phone number": ("📱 Telefon raqamini yuborish", "📱 Отправить номер телефона"),
-    "Please share <b>your own</b> contact with the button below, or type your number.": (
-        "Iltimos, quyidagi tugma orqali <b>o'zingizning</b> kontaktingizni yuboring yoki raqamingizni yozing.",
-        "Пожалуйста, отправьте <b>свой</b> контакт кнопкой ниже или напишите свой номер.",
+    "Please share <b>your own</b> contact with the button below.": (
+        "Iltimos, quyidagi tugma orqali <b>o'zingizning</b> kontaktingizni yuboring.",
+        "Пожалуйста, отправьте <b>свой</b> контакт кнопкой ниже.",
     ),
-    "Please send your phone number: tap the button below, or type it like +998 90 123 45 67.": (
-        "Iltimos, telefon raqamingizni yuboring: quyidagi tugmani bosing yoki +998 90 123 45 67 ko'rinishida yozing.",
-        "Пожалуйста, отправьте номер телефона: нажмите кнопку ниже или напишите его в виде +998 90 123 45 67.",
+    "Please share your phone number with the button below.": (
+        "Iltimos, quyidagi tugma orqali telefon raqamingizni yuboring.",
+        "Пожалуйста, отправьте номер телефона кнопкой ниже.",
     ),
     "✅ You are registered, {name}!": ("✅ Ro'yxatdan o'tdingiz, {name}!", "✅ Вы зарегистрированы, {name}!"),
     "Open the app to link your UseMinute account and see your recordings and money.": (
@@ -87,6 +85,9 @@ TEXTS: dict[str, tuple[str, str]] = {
         "⛔ Ваш доступ отключён. Обратитесь к администратору.",
     ),
     # refusals from the backend (backend/services/registration.py)
+    "That is a command, not a name.": ("Bu buyruq, ism emas.", "Это команда, а не имя."),
+    "A name is up to 64 characters.": ("Ism 64 tagacha belgidan iborat bo'ladi.", "Имя — не длиннее 64 символов."),
+    "A name has only letters.": ("Ismda faqat harflar bo'ladi.", "В имени могут быть только буквы."),
     "That is a command, not a name. Please send your first and last name.": (
         "Bu buyruq, ism emas. Iltimos, ism va familiyangizni yuboring.",
         "Это команда, а не имя. Пожалуйста, отправьте имя и фамилию.",

@@ -115,6 +115,12 @@ async def check_name(body: TextIn) -> dict:
     return {"name": registration.clean_name(body.text)}
 
 
+@router.post("/registration/name-part")
+async def check_name_part(body: TextIn) -> dict:
+    """A first name or a last name by itself, cleaned, or why it is not accepted."""
+    return {"name": registration.clean_name_part(body.text)}
+
+
 @router.post("/registration/phone")
 async def check_phone(body: TextIn, session: SessionDep) -> dict:
     """ONB-4 and ONB-7: the number in international format, or why it is not accepted."""

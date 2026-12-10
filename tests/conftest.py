@@ -35,6 +35,7 @@ from backend.models import (  # noqa: E402
     ACCEPTED,
     FUNDING,
     PAYMENT,
+    CompanyPhone,
     DoppiLink,
     InviteCode,
     Phone,
@@ -151,6 +152,15 @@ async def add_code(code: str = "87GSGM84", staff: User | None = None, active: bo
         s.add(invite)
         await s.commit()
         return invite
+
+
+async def add_phone(phone_id: str = "PHN-0002", email: str = "cam-07@example.com") -> CompanyPhone:
+    """A company phone as an Admin adds it in Settings: only such a phone can be linked by its QR code."""
+    async with db.WriteSession() as s:
+        phone = CompanyPhone(phone_id=phone_id, email=email, created_at=clock.now())
+        s.add(phone)
+        await s.commit()
+        return phone
 
 
 async def add_transfer(kind: str, sender: User, receiver: User, amount: int, state: str = ACCEPTED, **kw) -> Transfer:

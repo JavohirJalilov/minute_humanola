@@ -35,11 +35,6 @@ async def current_email(user) -> str | None:
 
 
 async def test_switched_off_email_lets_the_worker_log_out_and_link_another(client, mailbox, team):
-    code = await add_code()
-    async with db.WriteSession() as s:  # ali linked with that invite code
-        row = await s.scalar(select(DoppiLink).where(DoppiLink.user_id == team.ali.id))
-        row.invite_code_id = code.id
-        await s.commit()
     await add_accounts({OLD: False, NEW: True})
     await add_recording(OLD, 30)
 
@@ -48,8 +43,8 @@ async def test_switched_off_email_lets_the_worker_log_out_and_link_another(clien
 
     r = await post(client, team.ali, "leave")
     assert r.status_code == 200, r.text
-    # straight to the email step with the invite code used before: no new code needed
-    assert r.json() == {"step": "email", "invite_code": "87GSGM84"}
+    # straight to the email step
+    assert r.json() == {"step": "email", "locked_until": None, "attempts_left": 5}
     assert await current_email(team.ali) is None
     notes = await outbox_rows("link.left")  # every Admin, for the record
     assert {m.chat_id for m in notes} >= {team.admin.telegram_id, team.admin2.telegram_id}
@@ -91,8 +86,8 @@ async def test_active_email_needs_an_admin_to_approve(client, mailbox, team):
     assert await current_email(team.ali) is None
     (note,) = await outbox_rows("link.switch_approved")
     assert note.chat_id == team.ali.telegram_id
-    # no invite code was used for ali's link, so they start from the invite code
-    assert (await state(client, team.ali))["step"] == "invite"
+    # they start again from the email
+    assert (await state(client, team.ali))["step"] == "email"
 
 
 async def test_a_request_from_staff_is_under_email_switch_too(client, team):
@@ -153,9 +148,7 @@ async def test_admin_unlink_closes_an_open_request(client, team):
 
 
 async def test_switched_off_email_is_refused_on_the_email_step(client, mailbox, team):
-    await add_code()
     await add_accounts({OFF: False, NEW: True})
-    await post(client, team.bek, "invite", code="87GSGM84")
     r = await post(client, team.bek, "email", email="Halimovabdumannon99@gmail.com")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "account_off" and not mailbox.sent
     # they stay on the email step and can enter another one

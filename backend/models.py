@@ -141,6 +141,20 @@ class DoppiLink(Base):
     )
 
 
+class CompanyPhone(Base):
+    """A phone the company hands out to record on, added by an Admin in Settings: the ID on its label and
+    the UseMinute email it records under. Only a phone listed here can be linked by its QR code, since
+    what a QR code says reaches the server from the worker's own phone and proves nothing by itself."""
+
+    __tablename__ = "company_phones"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    phone_id: Mapped[str] = mapped_column(String(32), unique=True)  # upper case, as on the label
+    email: Mapped[str] = mapped_column(String(254), unique=True)  # lower case
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(TZ)
+
+
 class EmailSwitchRequest(Base):
     """A linked worker asks to log out of their UseMinute email and link another. An Admin approves (the
     email is unlinked, recordings kept) or declines. While the account is switched off on UseMinute the
@@ -191,6 +205,8 @@ class EntityAttempt(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
     wrong: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(TZ)
+    # When the last wrong ID was typed: the count starts over once that is long enough ago
+    wrong_at: Mapped[datetime | None] = mapped_column(TZ)
 
 
 class EntityDay(Base):

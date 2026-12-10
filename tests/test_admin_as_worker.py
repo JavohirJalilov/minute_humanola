@@ -11,7 +11,7 @@ async def test_an_admin_records_earns_and_is_paid_like_a_worker(client, team, ma
     await add_code("87GSGM84")
     await add_rate(36_000)
     # links a UseMinute account
-    assert (await client.post("/api/link/invite", json={"code": "87GSGM84"}, headers=auth(me))).json()["step"] == "email"
+    assert (await client.get("/api/link", headers=auth(me))).json()["step"] == "email"
     assert (await client.post("/api/link/email", json={"email": f"{who}@example.com"}, headers=auth(me))).json()["step"] == "code"
     assert (await client.post("/api/link/verify", json={"code": mailbox.code}, headers=auth(me))).json()["step"] == "linked"
     await add_recording(f"{who}@example.com", 60, "accepted", day=TODAY)

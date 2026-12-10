@@ -51,9 +51,9 @@ TEXTS: dict[str, tuple[str, str]] = {
     # people
     "✅ Your UseMinute account <b>{email}</b> is linked.": ("✅ UseMinute hisobingiz <b>{email}</b> ulandi.", "✅ Ваш аккаунт UseMinute <b>{email}</b> привязан."),
     "Recordings found: <b>{count}</b>.": ("Topilgan yozuvlar: <b>{count}</b>.", "Найдено записей: <b>{count}</b>."),
-    "No recordings were found yet. They appear here after UseMinute receives them.": (
-        "Hozircha yozuvlar topilmadi. UseMinute ularni qabul qilgach, shu yerda ko'rinadi.",
-        "Записей пока не найдено. Они появятся здесь, когда UseMinute их получит.",
+    "You do not have any recordings yet. Please wait a little.": (
+        "Sizda hali yozuvlar yo'q. Iltimos, biroz kuting.",
+        "У вас пока нет записей. Пожалуйста, немного подождите.",
     ),
     "👤 Your staff member is now {contact}. Ask them about your payments.": (
         "👤 Endi sizga mas'ul xodim: {contact}. To'lovlar bo'yicha unga murojaat qiling.",

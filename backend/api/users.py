@@ -5,15 +5,15 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, StrictInt
 from sqlalchemy import select
 
 from backend import jobs
 from backend.deps import AdminUser, SessionDep, SettingsDep
 from backend.errors import AppError
-from backend.models import AuditLog, User
+from backend.models import AuditLog
 from backend import roles
-from backend.services import codes, doppi, entity, overview, people, rates
+from backend.services import codes, doppi, entity, overview, people, phones, rates
 
 router = APIRouter(prefix="/api", tags=["users"])
 
@@ -47,15 +47,12 @@ class DecisionIn(BaseModel):
 
 
 class CodeIn(BaseModel):
-    code: str | None = None  # empty: generate one
-    label: str = Field("", max_length=100)
-    staff_id: int | None = None
+    code: str = ""
 
 
-class CodePatch(BaseModel):
-    label: str | None = None
-    staff_id: int | None = None
-    is_active: bool | None = None
+class PhoneIn(BaseModel):
+    phone_id: str = ""
+    email: str = ""
 
 
 class RateIn(BaseModel):
@@ -158,7 +155,10 @@ async def _history(session, limit: int = 100) -> list[dict]:
 @router.get("/settings")
 async def settings_page(user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
     return {
-        "invite_codes": await codes.listing(session),
+        # one code at a time; every Admin sees it, the Super Admin changes it
+        "invite_code": await codes.shown(session),
+        "can_change_invite_code": roles.is_super_admin(user, settings),
+        "company_phones": await phones.listing(session),
         "rates": await rates.listing(session, settings),
         # SET-15: the UseMinute login is never shown or editable here
         "history": await _history(session),
@@ -166,28 +166,24 @@ async def settings_page(user: AdminUser, session: SessionDep, settings: Settings
     }
 
 
-@router.post("/settings/invite-codes")
-async def add_code(body: CodeIn, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
-    invite = await codes.create(session, settings, user, code=body.code, label=body.label, staff_id=body.staff_id)
-    return {"id": invite.id, "code": invite.code}
+@router.put("/settings/invite-code")
+async def set_invite_code(body: CodeIn, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
+    """The Super Admin changes the invite code workers use in the Minute Data app."""
+    invite = await codes.replace(session, settings, user, body.code)
+    return {"code": invite.code}
 
 
-@router.patch("/settings/invite-codes/{code_id}")
-async def change_code(code_id: int, body: CodePatch, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
-    given = body.model_fields_set
-    invite = await codes.change(
-        session, settings, user, code_id,
-        label=body.label if "label" in given else codes.UNSET,
-        staff_id=body.staff_id if "staff_id" in given else codes.UNSET,
-        is_active=body.is_active if "is_active" in given and body.is_active is not None else codes.UNSET,
-    )
-    return {"id": invite.id, "is_active": invite.is_active}
+@router.post("/settings/company-phones")
+async def add_phone(body: PhoneIn, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
+    """A phone the company hands out: only a phone added here can be linked by its QR code."""
+    phone = await phones.add(session, settings, user, phone_id=body.phone_id, email=body.email)
+    return {"id": phone.id, "phone_id": phone.phone_id, "email": phone.email}
 
 
-@router.delete("/settings/invite-codes/{code_id}")
-async def delete_code(code_id: int, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
-    await codes.delete(session, settings, user, code_id)
-    return {"deleted": True}
+@router.delete("/settings/company-phones/{phone_pk}")
+async def remove_phone(phone_pk: int, user: AdminUser, session: SessionDep, settings: SettingsDep) -> dict:
+    await phones.remove(session, settings, user, phone_pk)
+    return {"removed": True}
 
 
 @router.post("/settings/rates")

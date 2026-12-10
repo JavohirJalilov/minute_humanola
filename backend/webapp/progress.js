@@ -96,16 +96,19 @@
     return `<ol class="steps" aria-label="${esc(t("Steps"))}">${names.map((n, i) =>
       `<li class="${i < now ? "done" : i === now ? "now" : ""}" ${i === now ? 'aria-current="step"' : ""}>${String(i + 1).padStart(2, "0")} ${esc(t(n))}</li>`).join("")}</ol>`;
   }
-  function inviteFact(code) {
-    return `<div class="fact"><div><span class="k">${esc(t("Invite code"))}</span><span class="v">${esc(code)}</span></div>
-      <button class="iconbtn" data-act="copy" data-value="${esc(code)}" aria-label="${esc(t("Copy invite code"))}">${App.icon("copy", "sm")}</button></div>`;
+  /** The invite code for the Minute Data app, with a Copy button: in the top right corner of My Progress.
+      Label and code may each wrap, and the whole chip drops under the title when the screen is narrow */
+  function inviteChip(code) {
+    if (!code) return "";
+    return `<div class="invite-chip"><div class="what"><span class="k">${esc(t("Invite code"))}</span><b class="mono">${esc(code)}</b></div>
+      <button class="btn sm ghost" data-act="copy" data-value="${esc(code)}" aria-label="${esc(t("Copy invite code"))}">${App.icon("copy", "sm")}<span>${esc(t("Copy"))}</span></button></div>`;
   }
-  /** No invite code yet: it comes from us, so the worker gets a direct way to ask for one */
-  function contactCard() {
-    const link = App.me.support;
-    return `<div class="card" style="gap:10px"><b style="font-size:15px">${esc(t("Don't have an invite code?"))}</b>
-      <p class="lead" style="font-size:14px;margin:0">${esc(t("Contact us and we will send you one. Then come back here and enter it."))}</p>
-      ${link ? `<button class="btn ghost" data-act="open-link" data-url="${esc(link)}">${App.icon("chat", "sm")}${esc(t("Contact us"))}</button>` : ""}</div>`;
+  /** The same code right after linking, with what it is for */
+  function inviteCard(code) {
+    if (!code) return "";
+    return `<div class="card invite-card"><div class="invite-chip wide"><div class="what"><span class="k">${esc(t("Invite code"))}</span><b class="mono">${esc(code)}</b></div>
+        <button class="btn sm ghost" data-act="copy" data-value="${esc(code)}" aria-label="${esc(t("Copy invite code"))}">${App.icon("copy", "sm")}<span>${esc(t("Copy"))}</span></button></div>
+      <p class="lead" style="font-size:14px">${esc(t("Use this invite code to sign up in the Minute Data app. It stays at the top of My Progress."))}</p></div>`;
   }
   const linkInfo = () => App.info(t("One worker links one UseMinute email, which is one phone. To switch to another email later, use “Switch to another email” on My Progress."));
   const linkHead = (text) => App.head(t("01 — My Progress"), t("Link your UseMinute account")) + `<p class="lead">${esc(text)}</p>`;
@@ -196,22 +199,10 @@
   };
 
   function linkForm(s) {
-    if (s.step === "invite") {
-      const locked = s.locked_until && new Date(s.locked_until) > new Date();
-      return backToChoice() + linkHead(t("To see your recordings and earnings, link the UseMinute account your phone records under. It takes three short steps."))
-        + `<form class="card" data-form="invite">
-          <label class="field"><span>${esc(t("Invite code"))}</span>
-            <input class="input code" name="code" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" ${locked ? "disabled" : ""} required></label>
-          ${locked ? `<p class="error">${esc(t("Too many wrong codes. Try again in {minutes} min.", { minutes: Math.max(1, Math.ceil((new Date(s.locked_until) - new Date()) / 60000)) }))}</p>`
-            : s.attempts_left < 5 ? `<small class="muted">${esc(t("Attempts left: {count}", { count: s.attempts_left }))}</small>` : ""}
-          <button class="btn lg" ${locked ? "disabled" : ""}>${esc(t("Continue"))}</button></form>`
-        + contactCard() + linkInfo();
-    }
     if (s.step === "email") {
       const off = App.cache.offEmail;
       return backToChoice() + linkHead(t("Connect the email your phone records under. Your recordings and earnings will appear automatically."))
         + steps(0) + (App.cache.leftEmail ? App.info(t("You logged out of {email}. Its recordings stay in your earnings. Now enter the email of the account you record under.", { email: App.cache.leftEmail })) : "")
-        + inviteFact(s.invite_code)
         + (off ? offCard(off) : "")
         + `<form class="card" data-form="email">
           <label class="field"><span>${esc(t(off ? "A different UseMinute email" : "Email of your UseMinute account"))}</span>
@@ -223,7 +214,7 @@
     const wait = Math.max(0, Math.ceil((new Date(s.resend_at) - new Date()) / 1000));
     return linkHead(t("Connect the email your phone records under. Your recordings and earnings will appear automatically."))
       + steps(1)
-      + `<div style="display:flex;flex-direction:column;gap:8px">${inviteFact(s.invite_code)}
+      + `<div style="display:flex;flex-direction:column;gap:8px">
         <div class="fact"><div><span class="k">${esc(t("UseMinute email"))}</span><span class="v">${esc(s.email)}</span></div>
           <button class="linkbtn" style="font-size:13px;text-decoration:underline" data-act="change-email">${esc(t("Change"))}</button></div></div>
       <form data-form="code" style="display:flex;flex-direction:column;gap:12px">
@@ -245,7 +236,7 @@
     return App.head(t("01 — My Progress"), t(s.phone_id ? "Your company phone is linked" : "Your UseMinute account is linked")) + (s.phone_id ? "" : steps(3))
       + `<div class="card">${s.phone_id ? fact("Phone ID", s.phone_id) : ""}${fact(s.phone_id ? "Phone email" : "UseMinute email", s.email)}
         <p class="lead" style="font-size:14px">${esc(t("We are fetching your recordings from UseMinute now. The bot will tell you how many were found."))}</p>
-        <button class="btn lg" data-act="see-phone">${esc(t("See my phone"))}</button></div>`;
+        <button class="btn lg" data-act="see-phone">${esc(t("See my phone"))}</button></div>` + inviteCard(s.invite_code);
   }
 
   async function submitLink(path, body, button) {
@@ -274,10 +265,9 @@
       if (form && !box) { box = document.createElement("p"); box.className = "error"; box.dataset.error = ""; form.querySelector("button:not([type=button])").before(box); }
       if (box) box.textContent = App.errorText(e); else App.toast(App.errorText(e));
       if (button) button.disabled = false;
-      if (["invite_locked", "invite_inactive", "code_cancelled", "code_expired"].includes(e.code)) { App.cache.link = null; await App.render(true); }
+      if (["code_cancelled", "code_expired"].includes(e.code)) { App.cache.link = null; await App.render(true); }
     }
   }
-  App.forms.invite = (f) => submitLink("/link/invite", { code: f.code.value }, f.querySelector("button"));
   App.forms.email = (f) => submitLink("/link/email", { email: f.email.value }, f.querySelector("button"));
   App.forms.code = (f) => {
     const code = [...f.querySelectorAll(".digits input")].map((i) => i.value).join("");
@@ -355,7 +345,7 @@
         // first, how they record; someone already on the email or code step chose their own phone
         if (App.cache.mode === "entity" && state.step !== "code") return entityLogin();
         if (App.cache.mode === "company" && state.step !== "code") return companyPhone();
-        if ((state.step === "invite" && App.cache.mode !== "individual") || App.cache.mode === "pick") {
+        if ((state.step === "email" && App.cache.mode !== "individual" && !App.cache.leftEmail) || App.cache.mode === "pick") {
           return chooser() + (data.phones.length ? App.labelRow(t("Earlier phone")) + data.phones.map((p) => App.phoneCard(p)).join("") : "");
         }
         let html = linkForm(state);
@@ -364,12 +354,13 @@
       }
       App.cache.link = null;
       App.cache.account = account;
-      let html = App.head(t("01 — My Progress"), t("Recording time"));
+      // top right: the invite code for the Minute Data app (their own phone only)
+      let html = App.head(t("01 — My Progress"), t("Recording time"), account.step === "linked" ? inviteChip(account.invite_code) : "");
       if (account.step === "linked" && !account.account_active) html += accountBlock(account);
       html += App.periodChips() + totalHero(data);
       html += App.labelRow(t("Your phone"), t("1 per worker")) + data.phones.map((p) => App.phoneCard(p)).join("");
       if (!data.total.recordings) {
-        html += App.period.key === "all" ? App.info(t("No recordings were found yet. They appear here after UseMinute receives them."))
+        html += App.period.key === "all" ? App.info(t("You do not have any recordings yet. Please wait a little."))
           : App.info(t(App.period.key === "today" ? "No recordings today yet. To see earlier days, choose another period above." : "No recordings in this period."));
       }
       if (data.rate_missing) html += App.info(t("Some recording time falls on days without a pay rate, so it is in no amount yet. An administrator sets the rate."), true);
@@ -460,7 +451,7 @@
     if (!d || typeof d !== "object" || Array.isArray(d)) return null;
     const pick = (k) => (typeof d[k] === "string" || typeof d[k] === "number" ? String(d[k]).trim() : "");
     const found = { invite_code: pick("invite_code").toUpperCase(), phone_id: pick("phone_id").toUpperCase(), email: pick("email").toLowerCase() };
-    return found.invite_code && found.phone_id && found.email ? found : null;
+    return found.phone_id && found.email ? found : null;
   }
   function scanPhone() {
     if (!canScan()) return;
@@ -486,12 +477,12 @@
       <input class="input ${cls}" name="${name}" value="${esc(s ? s[name] : "")}" readonly tabindex="-1"></label>`;
     const scan = (cls, label) => `<button type="button" class="btn ${cls}" data-act="scan-phone" ${ok ? "" : "disabled"}>${App.icon("scan", "sm")}${esc(t(label))}</button>`;
     let html = backToChoice() + App.head(t("01 — My Progress"), t("Company phone"))
-      + `<p class="lead">${esc(t("Scan the QR code of the phone the company gave you. It fills in the invite code, the phone's ID and the phone's email."))}</p>`;
+      + `<p class="lead">${esc(t("Scan the QR code of the phone the company gave you. It fills in the phone's ID and the phone's email."))}</p>`;
     if (!ok || !onPhone) html += App.info(t("The scanner works in Telegram on a phone. Open the bot on your phone and choose “Company phone” again."), !ok);
     html += `<form class="card" data-form="company-phone">
-        ${field("Invite code", "invite_code", "code")}${field("Phone ID", "phone_id", "code")}${field("Phone email", "email")}
+        ${field("Phone ID", "phone_id", "code")}${field("Phone email", "email")}
         ${App.cache.scanError ? `<p class="error" role="alert">${esc(t("This is not a company phone's QR code. Scan the code that came with your phone."))}</p>` : ""}
-        <small class="muted">${esc(t(s ? "Filled in from the QR code. If this is not your phone, scan again." : "The three fields are filled in when you scan the QR code."))}</small>
+        <small class="muted">${esc(t(s ? "Filled in from the QR code. If this is not your phone, scan again." : "The two fields are filled in when you scan the QR code."))}</small>
         ${s ? `<button class="btn lg">${esc(t("Link this phone"))}</button>${scan("ghost", "Scan again")}` : scan("lg", "Scan the QR code")}</form>`;
     return html + App.info(t("One worker links one phone. Your recordings and earnings appear here after it is linked."));
   }

@@ -1,136 +1,65 @@
-"""Invite codes (section 10.1): the codes a worker must enter before linking a UseMinute account."""
+"""The invite code (section 10.1): the code a worker types in the Minute Data app when they sign up there.
 
-import secrets
+There is one code at a time. Every worker who logged in with their email sees it in the app, with a button
+to copy it; the Super Admin changes it in Settings. Earlier codes stay in the table, switched off, so the
+history of who linked with which code is kept.
+"""
 
-from sqlalchemy import func, select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import clock, roles
 from backend.config import Settings
-from backend.errors import AppError, not_found
-from backend.models import DoppiLink, InviteCode, LinkProgress, User
-from backend.services import audit, people
-from backend.services.linking import INVITE_FORMAT, normalize_invite
+from backend.errors import AppError, forbidden
+from backend.models import InviteCode, User
+from backend.services import audit
 
-# Generated codes leave out the look-alikes 0/O and 1/I
-ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-LABEL_MAX = 100
-UNSET = object()
+INVITE_FORMAT_HINT = "A code is 8 characters: Latin letters and digits"
 
 
-def generate() -> str:
-    return "".join(secrets.choice(ALPHABET) for _ in range(8))
+async def current(session: AsyncSession) -> InviteCode | None:
+    """The invite code in force: the active one set last."""
+    return await session.scalar(
+        select(InviteCode).where(InviteCode.is_active).order_by(InviteCode.created_at.desc(), InviteCode.id.desc()).limit(1))
 
 
-async def _owner(session: AsyncSession, settings: Settings, staff_id: int | None) -> int | None:
-    if staff_id is None:
-        return None
-    staff = await session.get(User, staff_id)
-    if staff is None or not roles.is_staff(staff, settings):
-        raise AppError("not_staff", "This person is not a staff member")
-    return staff.id
+async def current_code(session: AsyncSession) -> str | None:
+    invite = await current(session)
+    return invite.code if invite else None
 
 
-async def create(session: AsyncSession, settings: Settings, actor: User, *, code: str | None = None,
-                 label: str | None = None, staff_id: int | None = None) -> InviteCode:
-    """SET-2: typed by the Admin or generated; 8 Latin capital letters and digits; unique. Commits."""
-    people.require_admin(actor, settings)
-    if code:
-        value = normalize_invite(code)
-        if not INVITE_FORMAT.match(value):
-            raise AppError("code_format", "A code is 8 characters: Latin letters and digits")
-        if await session.scalar(select(InviteCode.id).where(InviteCode.code == value)):
-            raise AppError("code_exists", "This code already exists", 409)
-    else:
-        while True:
-            value = generate()
-            if not await session.scalar(select(InviteCode.id).where(InviteCode.code == value)):
-                break
-    invite = InviteCode(code=value, label=" ".join((label or "").split())[:LABEL_MAX],
-                        staff_id=await _owner(session, settings, staff_id), is_active=True,
-                        created_by_id=actor.id, created_at=clock.now())
-    session.add(invite)
+async def replace(session: AsyncSession, settings: Settings, actor: User, code: str | None) -> InviteCode:
+    """The Super Admin sets the invite code: 8 Latin letters and digits, case and spaces around it ignored.
+    Every earlier code is switched off. Commits."""
+    from backend.services.linking import INVITE_FORMAT, normalize_invite  # linking reads the current code from here
+
+    if not roles.is_super_admin(actor, settings):
+        raise forbidden("Only the Super Admin can change the invite code", "super_admin_only")
+    value = normalize_invite(code)
+    if not INVITE_FORMAT.match(value):
+        raise AppError("code_format", INVITE_FORMAT_HINT)
+    before = await current(session)
+    if before is not None and before.code == value:
+        return before
+    now = clock.now()
+    await session.execute(update(InviteCode).where(InviteCode.is_active).values(is_active=False))
+    invite = await session.scalar(select(InviteCode).where(InviteCode.code == value))
+    if invite is None:
+        invite = InviteCode(code=value, label="", staff_id=None, created_by_id=actor.id)
+        session.add(invite)
+    # set again after an earlier one: it is the newest from now on
+    invite.is_active, invite.created_at, invite.created_by_id = True, now, actor.id
     await session.flush()
-    audit.record(session, actor.id, "settings.invite_code.created", entity="invite_code", entity_id=invite.id,
-                 code=value, label=invite.label, staff_id=invite.staff_id)
+    audit.record(session, actor.id, "settings.invite_code.changed", entity="invite_code", entity_id=invite.id,
+                 code=value, before=before.code if before else None)
     await session.commit()
     return invite
 
 
-async def change(session: AsyncSession, settings: Settings, actor: User, code_id: int, *, label=UNSET,
-                 staff_id=UNSET, is_active=UNSET) -> InviteCode:
-    """Rename, give to a staff member, or switch on and off (SET-4: workers already linked stay linked). Commits."""
-    people.require_admin(actor, settings)
-    invite = await session.get(InviteCode, code_id)
+async def shown(session: AsyncSession) -> dict | None:
+    """The current code for Settings: who set it and when."""
+    invite = await current(session)
     if invite is None:
-        raise not_found("This invite code was not found")
-    changes = {}
-    if label is not UNSET:
-        new = " ".join((label or "").split())[:LABEL_MAX]
-        if new != invite.label:
-            changes["label"] = [invite.label, new]
-            invite.label = new
-    if staff_id is not UNSET:
-        new = await _owner(session, settings, staff_id)
-        if new != invite.staff_id:
-            changes["staff_id"] = [invite.staff_id, new]
-            invite.staff_id = new
-    if is_active is not UNSET and bool(is_active) != invite.is_active:
-        changes["is_active"] = [invite.is_active, bool(is_active)]
-        invite.is_active = bool(is_active)
-    if changes:
-        action = "settings.invite_code.changed"
-        if set(changes) == {"is_active"}:
-            action = "settings.invite_code.activated" if invite.is_active else "settings.invite_code.deactivated"
-        audit.record(session, actor.id, action, entity="invite_code", entity_id=invite.id, code=invite.code, changes=changes)
-        await session.commit()
-    return invite
-
-
-async def uses(session: AsyncSession) -> dict[int, int]:
-    """invite code id → how many workers have used it (linked with it, now or earlier)."""
-    q = (
-        select(DoppiLink.invite_code_id, func.count(func.distinct(DoppiLink.user_id)))
-        .where(DoppiLink.invite_code_id.is_not(None))
-        .group_by(DoppiLink.invite_code_id)
-    )
-    return {code_id: n for code_id, n in (await session.execute(q)).all()}
-
-
-async def delete(session: AsyncSession, settings: Settings, actor: User, code_id: int) -> None:
-    """SET-5: a code that has been used cannot be deleted, only deactivated. Commits."""
-    people.require_admin(actor, settings)
-    invite = await session.get(InviteCode, code_id)
-    if invite is None:
-        raise not_found("This invite code was not found")
-    used = await session.scalar(select(DoppiLink.id).where(DoppiLink.invite_code_id == code_id).limit(1))
-    used = used or await session.scalar(select(LinkProgress.user_id).where(LinkProgress.invite_code_id == code_id).limit(1))
-    if used:
-        raise AppError("code_used", "A code that has been used can't be deleted, only switched off", 409)
-    audit.record(session, actor.id, "settings.invite_code.deleted", entity="invite_code", entity_id=invite.id,
-                 code=invite.code, label=invite.label)
-    await session.delete(invite)
-    await session.commit()
-
-
-async def listing(session: AsyncSession) -> list[dict]:
-    """SET-1: each code with its label, staff member, switch, creator, creation time and number of uses."""
-    counts = await uses(session)
-    invites = list(await session.scalars(select(InviteCode).order_by(InviteCode.is_active.desc(), InviteCode.created_at.desc())))
-    ids = {i.staff_id for i in invites} | {i.created_by_id for i in invites}
-    names = {}
-    if ids - {None}:
-        names = dict((await session.execute(select(User.id, User.full_name).where(User.id.in_(ids - {None})))).all())
-    return [
-        {
-            "id": i.id,
-            "code": i.code,
-            "label": i.label,
-            "staff": {"id": i.staff_id, "name": names.get(i.staff_id, "")} if i.staff_id else None,
-            "is_active": i.is_active,
-            "created_by": names.get(i.created_by_id),
-            "created_at": i.created_at.isoformat(),
-            "uses": counts.get(i.id, 0),
-        }
-        for i in invites
-    ]
+        return None
+    by = await session.get(User, invite.created_by_id) if invite.created_by_id else None
+    return {"code": invite.code, "changed_by": by.full_name if by else None, "changed_at": invite.created_at.isoformat()}

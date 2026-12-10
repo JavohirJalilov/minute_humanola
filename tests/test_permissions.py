@@ -45,7 +45,7 @@ async def test_link_own_doppi_account_and_see_own_phone(client, team, role, expe
     me = actor(team, role)
     await add_code()
     allowed(await client.get("/api/link", headers=auth(me)), expected)
-    allowed(await client.post("/api/link/invite", json={"code": "87GSGM84"}, headers=auth(me)), expected)
+    allowed(await client.post("/api/link/change-email", json={}, headers=auth(me)), expected)
     allowed(await client.get("/api/progress", headers=auth(me)), expected)
     allowed(await client.get("/api/recordings", headers=auth(me)), expected)
 
@@ -162,11 +162,8 @@ async def test_block_or_unblock_a_user(client, team, role, expected):
 async def test_open_settings(client, team, role, expected):
     me = actor(team, role)
     allowed(await client.get("/api/settings", headers=auth(me)), expected)
-    r = await client.post("/api/settings/invite-codes", json={"label": "Team A"}, headers=auth(me))
-    allowed(r, expected)
-    code_id = r.json()["id"] if expected else (await add_code("ZZZZ9999")).id
-    allowed(await client.patch(f"/api/settings/invite-codes/{code_id}", json={"is_active": False}, headers=auth(me)), expected)
-    allowed(await client.delete(f"/api/settings/invite-codes/{code_id}", headers=auth(me)), expected)
+    # the invite code is the Super Admin's to change
+    allowed(await client.put("/api/settings/invite-code", json={"code": "ZZZZ9999"}, headers=auth(me)), role == "super")
     allowed(await client.post("/api/settings/rates", json={"amount": 20_000}, headers=auth(me)), expected)
     r = await client.post("/api/settings/sync", json={}, headers=auth(me))
     assert r.status_code == (409 if expected else 403)  # 409: UseMinute is not configured in the tests
@@ -205,8 +202,9 @@ async def test_a_new_user_is_always_a_worker_with_exactly_one_role(chat, client)
     await chat.say(70, "/start", first_name="New", last_name="Person")
     await chat.tap(70, "dev:pixel")
     await chat.tap(70, "inst:pixel")
-    await chat.say(70, "New Person")
-    await chat.say(70, "901112233")
+    await chat.say(70, "New")
+    await chat.say(70, "Person")
+    await chat.share_contact(70, "998901112233")
     me = (await client.get("/api/me", headers=auth(70))).json()
     assert me["user"]["role"] == "worker"  # ROLE-1
     assert me["sections"] == ["progress", "payments"] and me["payments"] == ["money"]
@@ -313,7 +311,6 @@ async def test_a_number_too_large_for_the_database_is_refused_like_any_wrong_inp
         ("POST", f"/api/users/{team.ali.id}/staff", {"staff_id": huge}, team.admin),
         ("POST", f"/api/users/{team.staff.id}/role", {"role": "worker", "move_workers_to": huge}, team.admin),
         ("POST", "/api/settings/rates", {"scope": "worker", "user_id": huge, "amount": 20_000}, team.admin),
-        ("POST", "/api/settings/invite-codes", {"staff_id": huge}, team.admin),
         ("POST", "/api/payments", {"worker_id": huge, "amount": 1_000}, team.staff),
         ("POST", "/api/fundings", {"staff_id": huge, "amount": 1_000}, team.admin),
     ]

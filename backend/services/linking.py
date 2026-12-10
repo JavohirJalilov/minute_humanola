@@ -1,7 +1,9 @@
-"""Linking a UseMinute account (section 7.1): invite code, then email, then a code sent to that email.
-A phone the company handed out is linked in one step instead, by scanning the QR code that comes with it.
+"""Linking a UseMinute account (section 7.1): the email, then a code sent to that email. No invite code is
+asked for: once linked, the worker is shown the invite code to use in the Minute Data app
+(backend/services/codes.py). A phone the company handed out is linked in one step instead, by scanning
+the QR code that comes with it.
 
-Limits (LNK-2, LNK-6..8): 5 wrong invite codes lock the form for 15 minutes; a verification code is
+Limits (LNK-2, LNK-6..8): 5 scans of a phone we don't know lock the form for 15 minutes; a verification code is
 6 digits, valid 10 minutes, usable once, cancelled after 5 wrong entries; a new code can be requested
 60 seconds after the last one, at most 5 per hour.
 """
@@ -18,24 +20,23 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend import clock, roles
+from backend import clock
 from backend.config import Settings
 from backend.errors import AppError
 from backend.models import (
     REC_REJECTED,
     AppState,
+    CompanyPhone,
     DoppiAccount,
     DoppiLink,
     EmailSwitchRequest,
-    InviteCode,
     LinkProgress,
     Phone,
     Recording,
-    StaffAssignment,
     User,
     VerificationAttempt,
 )
-from backend.services import audit, entity, mailer, notify
+from backend.services import amounts, audit, codes, entity, mailer, notify
 
 INVITE_FORMAT = re.compile(r"^[A-Z0-9]{8}$")
 MAX_WRONG_INVITES = 5
@@ -121,12 +122,12 @@ async def state(session: AsyncSession, user: User) -> dict:
         return await _linked_state(session, user, link)
     now = clock.now()
     p = await session.get(LinkProgress, user.id)
-    if p is None or p.invite_code_id is None:
-        locked = p.locked_until if p and p.locked_until and p.locked_until > now else None
-        return {"step": "invite", "locked_until": locked.isoformat() if locked else None,
-                "attempts_left": MAX_WRONG_INVITES - (p.wrong_codes if p else 0)}
-    invite = await session.get(InviteCode, p.invite_code_id)
-    out = {"step": "email", "invite_code": invite.code if invite else None}
+    # The first step is the email. The lock and the tries left are those of scanning a company phone
+    locked = p.locked_until if p and p.locked_until and p.locked_until > now else None
+    out = {"step": "email", "locked_until": locked.isoformat() if locked else None,
+           "attempts_left": MAX_WRONG_INVITES - (p.wrong_codes if p else 0)}
+    if p is None:
+        return out
     if p.pending_email:
         sends = await _send_times(session, user.id)
         attempt = await _active_attempt(session, user.id, p.pending_email)
@@ -144,53 +145,27 @@ async def state(session: AsyncSession, user: User) -> dict:
     return out
 
 
-async def _checked_invite(session: AsyncSession, p: LinkProgress, raw: str | None) -> InviteCode:
-    """The active invite code that was entered. A wrong or deactivated one counts towards the lock (LNK-2)
-    and is refused; that count is committed."""
+async def _count_wrong(session: AsyncSession, p: LinkProgress) -> int:
+    """Count a wrong entry towards the lock (LNK-2). Returns how many tries are left; the one that uses up
+    the last is answered with the lock instead. Commits."""
+    p.wrong_codes += 1
+    if p.wrong_codes >= MAX_WRONG_INVITES:
+        p.wrong_codes = 0
+        p.locked_until = clock.now() + INVITE_LOCK
+        await session.commit()
+        raise AppError("invite_locked", "Too many wrong codes. Try again in {minutes} min.", 429,
+                       minutes=int(INVITE_LOCK.total_seconds() // 60), locked_until=p.locked_until.isoformat())
+    left = MAX_WRONG_INVITES - p.wrong_codes
+    await session.commit()
+    return left
+
+
+def _must_not_be_locked(p: LinkProgress) -> None:
     now = clock.now()
     if p.locked_until and p.locked_until > now:
         minutes = math.ceil((p.locked_until - now).total_seconds() / 60)
         raise AppError("invite_locked", "Too many wrong codes. Try again in {minutes} min.", 429,
                        minutes=minutes, locked_until=p.locked_until.isoformat())
-    text = normalize_invite(raw)
-    invite = await session.scalar(select(InviteCode).where(InviteCode.code == text)) if INVITE_FORMAT.match(text) else None
-    if invite is None or not invite.is_active:
-        p.wrong_codes += 1
-        if p.wrong_codes >= MAX_WRONG_INVITES:
-            p.wrong_codes = 0
-            p.locked_until = now + INVITE_LOCK
-            await session.commit()
-            raise AppError("invite_locked", "Too many wrong codes. Try again in {minutes} min.", 429,
-                           minutes=int(INVITE_LOCK.total_seconds() // 60), locked_until=p.locked_until.isoformat())
-        left = MAX_WRONG_INVITES - p.wrong_codes
-        await session.commit()
-        raise AppError("invite_wrong", "This invite code is not valid. Check it and try again.", attempts_left=left)
-    p.wrong_codes = 0
-    p.locked_until = None
-    return invite
-
-
-async def submit_invite_code(session: AsyncSession, user: User, raw: str | None) -> None:
-    """Step 1. A wrong or deactivated code keeps the worker here (LNK-2). Commits."""
-    await _must_be_unlinked(session, user)
-    p = await _progress(session, user.id)
-    invite = await _checked_invite(session, p, raw)
-    p.invite_code_id = invite.id
-    p.invite_code_at = clock.now()  # LNK-3: which code, and when
-    p.pending_email = None
-    await session.commit()
-
-
-async def _accepted_invite(session: AsyncSession, p: LinkProgress) -> InviteCode:
-    """The invite code accepted in step 1, if it is still active (SET-4)."""
-    if p.invite_code_id is None:
-        raise AppError("invite_required", "Enter your invite code first", 409)
-    invite = await session.get(InviteCode, p.invite_code_id)
-    if invite is None or not invite.is_active:
-        p.invite_code_id = p.invite_code_at = p.pending_email = None
-        await session.commit()
-        raise AppError("invite_inactive", "This invite code is no longer active. Enter a valid one.", 409)
-    return invite
 
 
 async def request_code(session: AsyncSession, settings: Settings, user: User, raw_email: str | None = None) -> None:
@@ -202,13 +177,15 @@ async def request_code(session: AsyncSession, settings: Settings, user: User, ra
     means the failed attempt doesn't count against the hourly limit (EXT-15)."""
     await _must_be_unlinked(session, user)
     p = await _progress(session, user.id)
-    await _accepted_invite(session, p)
     email = normalize_email(raw_email) if raw_email is not None else p.pending_email
     if not email:
         raise AppError("email_required", "Enter the email of your UseMinute account", 409)
     if await session.scalar(select(DoppiLink.id).where(DoppiLink.email == email, DoppiLink.unlinked_at.is_(None))):
         raise AppError("email_taken", TAKEN, 409)  # LNK-5
-    await _must_be_account(session, email)
+    # Their own phone: the email need not be on UseMinute yet. Someone new signs up in the Minute app and
+    # registers here at the same time, and the account reaches us only with a later sync; until then the
+    # app says they have no recordings yet. The emailed code is what shows the email is theirs
+    await _must_be_on(session, email)
 
     now = clock.now()
     sends = await _send_times(session, user.id)
@@ -244,9 +221,17 @@ async def request_code(session: AsyncSession, settings: Settings, user: User, ra
         raise AppError("email_failed", "The email could not be sent. Please try again.", 502)
 
 
+async def _must_be_on(session: AsyncSession, email: str) -> None:
+    """An account UseMinute has switched off can't be linked."""
+    account = await session.get(DoppiAccount, email)
+    if account is not None and not account.active:
+        raise AppError("account_off", "This UseMinute account is switched off. Please contact us.", 409)
+
+
 async def _must_be_account(session: AsyncSession, email: str) -> None:
-    """The email must be an active account on UseMinute, so a typo is caught before a code goes out. Until
-    the first sync has brought the account list there is nothing to check against."""
+    """A company phone's email must be an active account on UseMinute: the company made that account
+    before handing the phone out. Until the first sync has brought the account list there is nothing to
+    check against."""
     if not await session.scalar(select(DoppiAccount.email).limit(1)):
         return
     account = await session.get(DoppiAccount, email)
@@ -271,14 +256,12 @@ async def change_email(session: AsyncSession, user: User) -> None:
 @dataclass
 class Linked:
     link: DoppiLink
-    staff_id: int | None  # the staff member the invite code assigned the worker to, if it did
 
 
 async def verify(session: AsyncSession, settings: Settings, user: User, raw_code: str | None) -> Linked:
     """Step 3: the code proves the worker reads that mailbox, and the email becomes their phone. Commits."""
     await _must_be_unlinked(session, user)
     p = await _progress(session, user.id)
-    invite = await _accepted_invite(session, p)
     email = p.pending_email
     attempt = await _active_attempt(session, user.id, email) if email else None
     now = clock.now()
@@ -300,19 +283,27 @@ async def verify(session: AsyncSession, settings: Settings, user: User, raw_code
     if await session.scalar(select(DoppiLink.id).where(DoppiLink.email == email, DoppiLink.unlinked_at.is_(None))):
         raise AppError("email_taken", TAKEN, 409)
     attempt.used_at = now
-    return await _create_link(session, settings, user, p, invite, email)
+    return await _create_link(session, settings, user, p, email)
 
 
-async def link_company_phone(session: AsyncSession, settings: Settings, user: User, raw_invite: str | None,
+async def link_company_phone(session: AsyncSession, settings: Settings, user: User,
                              raw_phone_id: str | None, raw_email: str | None) -> Linked:
     """A phone the company handed out. The QR code that comes with it carries the invite code, the phone's
     ID and the UseMinute email it records under; scanning it stands in for the three steps above. No code
-    goes to the email: that mailbox is the company's, the worker can't read it. Commits."""
+    goes to the email: that mailbox is the company's, the worker can't read it. What stands in for that
+    proof is the list of company phones an Admin keeps in Settings: the ID and the email must be a phone
+    on it. Anything else is refused and counts towards the same lock as a wrong invite code, so the list
+    can't be found out by trying. Commits."""
     await _must_be_unlinked(session, user)
     phone_id = normalize_phone_id(raw_phone_id)
     email = normalize_email(raw_email)
     p = await _progress(session, user.id)
-    invite = await _checked_invite(session, p, raw_invite)
+    _must_not_be_locked(p)
+    if not await session.scalar(select(CompanyPhone.id).where(CompanyPhone.phone_id == phone_id, CompanyPhone.email == email)):
+        left = await _count_wrong(session, p)
+        raise AppError("phone_unknown", "This is not a company phone we know. Scan the code on the phone again, or ask an administrator.",
+                       attempts_left=left)
+    p.wrong_codes, p.locked_until = 0, None
     if await session.scalar(select(DoppiLink.id).where(DoppiLink.email == email, DoppiLink.unlinked_at.is_(None))):
         raise AppError("email_taken", TAKEN, 409)  # LNK-5
     await _must_be_account(session, email)
@@ -322,14 +313,14 @@ async def link_company_phone(session: AsyncSession, settings: Settings, user: Us
         .where(VerificationAttempt.user_id == user.id, VerificationAttempt.used_at.is_(None), VerificationAttempt.cancelled_at.is_(None))
         .values(cancelled_at=clock.now())
     )
-    return await _create_link(session, settings, user, p, invite, email, phone_id)
+    return await _create_link(session, settings, user, p, email, phone_id)
 
 
-async def _create_link(session: AsyncSession, settings: Settings, user: User, p: LinkProgress, invite: InviteCode,
+async def _create_link(session: AsyncSession, settings: Settings, user: User, p: LinkProgress,
                        email: str, phone_id: str | None = None) -> Linked:
     """The email becomes the worker's phone. `phone_id`: a company phone, linked by its QR code. Commits."""
     now = clock.now()
-    link = DoppiLink(user_id=user.id, email=email, invite_code_id=invite.id, verified_at=now, keep_recordings=True, phone_id=phone_id)
+    link = DoppiLink(user_id=user.id, email=email, verified_at=now, keep_recordings=True, phone_id=phone_id)
     session.add(link)
     try:
         await session.flush()
@@ -346,31 +337,11 @@ async def _create_link(session: AsyncSession, settings: Settings, user: User, p:
         .where(Recording.email == email, Recording.status == REC_REJECTED, Recording.rejection_notified_at.is_(None))
         .values(rejection_notified_at=now)
     )
-    staff = await _assign_from_invite(session, settings, user, invite)
     await session.delete(p)
     audit.record(session, user.id, "link.created", target_user_id=user.id, entity="link", entity_id=link.id,
-                 email=email, invite_code=invite.code, **({"phone_id": phone_id, "method": "company_phone"} if phone_id else {}))
-    if staff is not None:
-        notify.assigned(session, user, staff)
+                 email=email, **({"phone_id": phone_id, "method": "company_phone"} if phone_id else {}))
     await session.commit()
-    return Linked(link, staff.id if staff else None)
-
-
-async def _assign_from_invite(session: AsyncSession, settings: Settings, user: User, invite: InviteCode) -> User | None:
-    """USR-11, SET-6: a code that belongs to a staff member assigns the worker to them. An assignment an
-    Admin already made is left alone, and nobody becomes their own staff member (USR-15)."""
-    if not invite.staff_id or invite.staff_id == user.id:
-        return None
-    has_staff = await session.scalar(
-        select(StaffAssignment.id).where(StaffAssignment.worker_id == user.id, StaffAssignment.ended_at.is_(None))
-    )
-    staff = await session.get(User, invite.staff_id)
-    if has_staff or staff is None or staff.is_blocked or not roles.is_staff(staff, settings):
-        return None
-    session.add(StaffAssignment(worker_id=user.id, staff_id=staff.id, started_at=clock.now(), set_by_id=None, source="invite_code"))
-    audit.record(session, None, "staff.assigned", target_user_id=user.id, entity="user", entity_id=user.id,
-                 staff_id=staff.id, source="invite_code", invite_code=invite.code)
-    return staff
+    return Linked(link)
 
 
 # ---- logging out of the linked email, to link another one
@@ -411,6 +382,8 @@ async def _linked_state(session: AsyncSession, user: User, link: DoppiLink) -> d
         "step": "linked",
         "email": link.email,
         "phone_id": link.phone_id,  # a company phone, linked by its QR code
+        # What they type in the Minute Data app to sign up there. A company phone is set up by the company
+        "invite_code": None if link.phone_id else await codes.current_code(session),
         "linked_at": link.verified_at.isoformat(),
         # Off on UseMinute: the worker may log out on their own. On: an Admin approves a switch first
         "account_active": active,
@@ -423,10 +396,9 @@ async def _linked_state(session: AsyncSession, user: User, link: DoppiLink) -> d
 
 
 async def release(session: AsyncSession, link: DoppiLink, actor_id: int | None, *, keep_recordings: bool = True,
-                  outcome: str = "closed", carry_invite: bool = False) -> None:
-    """End a link: the email is free again and an open switch request is closed with `outcome`. With
-    `carry_invite` the worker goes straight to the email step with the invite code they linked with,
-    as long as it is still active, instead of having to ask for a new one. Doesn't commit."""
+                  outcome: str = "closed") -> None:
+    """End a link: the email is free again and an open switch request is closed with `outcome`. The worker
+    is back at the email step. Doesn't commit."""
     now = clock.now()
     link.unlinked_at = now
     link.unlinked_by_id = actor_id
@@ -435,14 +407,7 @@ async def release(session: AsyncSession, link: DoppiLink, actor_id: int | None, 
     if pending is not None:
         pending.decided_at, pending.decided_by_id, pending.outcome = now, actor_id, outcome
     progress = await session.get(LinkProgress, link.user_id)
-    invite = await session.get(InviteCode, link.invite_code_id) if carry_invite and link.invite_code_id else None
-    if invite is not None and invite.is_active:
-        if progress is None:
-            progress = LinkProgress(user_id=link.user_id, wrong_codes=0)
-            session.add(progress)
-        progress.invite_code_id, progress.invite_code_at = invite.id, now
-        progress.wrong_codes, progress.locked_until, progress.pending_email = 0, None, None
-    elif progress is not None:
+    if progress is not None:
         progress.invite_code_id = progress.invite_code_at = progress.pending_email = None
     await session.flush()
 
@@ -463,7 +428,7 @@ async def leave(session: AsyncSession, settings: Settings, user: User) -> str:
         raise AppError("switch_needs_approval",
                        "Your UseMinute account is active, so an administrator has to approve the switch. Send a request.", 409)
     email = link.email
-    await release(session, link, user.id, outcome="closed", carry_invite=True)
+    await release(session, link, user.id, outcome="closed")
     audit.record(session, user.id, "link.left", target_user_id=user.id, entity="link", entity_id=link.id,
                  email=email, reason="account_off")
     await notify.left_switched_off(session, settings, user, email)
@@ -499,5 +464,8 @@ async def cancel_switch(session: AsyncSession, user: User) -> None:
     await session.commit()
 
 
-async def recordings_found(session: AsyncSession, email: str) -> int:
-    return int(await session.scalar(select(func.count()).select_from(Recording).where(Recording.email == email)) or 0)
+async def recordings_found(session: AsyncSession, user_id: int, email: str) -> int:
+    """How many recordings the user has under the email they just linked: for a company phone, the ones
+    made since the worker before them gave it back."""
+    mine = [o for o in (await amounts.owned_emails(session, [user_id])).get(user_id, []) if o.email == email]
+    return int(await session.scalar(select(func.count()).select_from(Recording).where(amounts.recordings_of(mine))) or 0)

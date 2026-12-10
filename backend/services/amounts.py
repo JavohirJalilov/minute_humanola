@@ -16,10 +16,10 @@ never rounded to hours; each money amount is rounded to a whole so'm once, at th
 from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, false, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import Settings
@@ -36,6 +36,7 @@ from backend.models import (
     SCOPE_WORKER,
     DoppiLink,
     Rate,
+    Recording,
     StaffAssignment,
     Transfer,
 )
@@ -88,33 +89,73 @@ class OwnedEmail:
     email: str
     current: bool  # linked now; False for an earlier email whose recordings still count (LNK-14)
     phone_id: str | None = None  # a company phone: the ID on its label
+    # A company phone passes from worker to worker, and each has the recordings made while it was theirs:
+    # from `start` (None: from the first one) until `end` (None: still theirs). A worker's own email has
+    # neither: all its recordings count for whoever linked it last
+    start: datetime | None = None
+    end: datetime | None = None
 
 
 async def owned_emails(session: AsyncSession, user_ids: Collection[int] | None = None) -> dict[int, list[OwnedEmail]]:
     """The UseMinute emails whose recordings count for each user: the one linked now, plus earlier ones that
-    were unlinked with their recordings kept and that nobody else has linked since. An email counts for
-    exactly one user: whoever linked it last."""
+    were unlinked with their recordings kept.
+
+    A worker's own email counts for exactly one user, whoever linked it last. A company phone's email
+    (linked by its QR code) is shared out by time instead: each worker who had the phone has the
+    recordings made until they were unlinked, and the next one has those made after that."""
     counts = or_(DoppiLink.unlinked_at.is_(None), DoppiLink.keep_recordings)
     q = select(DoppiLink.email, DoppiLink.user_id, DoppiLink.unlinked_at, DoppiLink.verified_at, DoppiLink.id,
                DoppiLink.phone_id).where(counts)
     if user_ids is not None:
         mine = select(DoppiLink.email).where(DoppiLink.user_id.in_(list(user_ids)))
         q = q.where(DoppiLink.email.in_(mine))
-    rows = (await session.execute(q)).all()
-    # Per email: the current link wins, then the most recently verified
-    rows.sort(key=lambda r: (r.email, r.unlinked_at is not None, -r.verified_at.timestamp(), -r.id))
+    by_email: dict[str, list] = defaultdict(list)
+    for r in (await session.execute(q)).all():
+        by_email[r.email].append(r)
     wanted = set(user_ids) if user_ids is not None else None
     out: dict[int, list[OwnedEmail]] = defaultdict(list)
-    seen: set[str] = set()
-    for r in rows:
-        if r.email in seen:
-            continue
-        seen.add(r.email)
-        if wanted is None or r.user_id in wanted:
-            out[r.user_id].append(OwnedEmail(r.email, r.unlinked_at is None, r.phone_id))
+    for email in sorted(by_email):
+        # oldest first; the current link (there is at most one) is the last
+        links = sorted(by_email[email], key=lambda r: (r.unlinked_at is None, r.verified_at, r.id))
+        if all(r.phone_id is None for r in links):
+            holders = [(links[-1], None, None)]  # the current link, else the most recently verified
+        else:
+            holders, since = [], None
+            for r in links:
+                if holders and holders[-1][0].user_id == r.user_id:
+                    holders[-1] = (r, holders[-1][1], r.unlinked_at)  # the same worker again: one stretch
+                else:
+                    holders.append((r, since, r.unlinked_at))
+                since = r.unlinked_at
+        for r, start, end in holders:
+            if wanted is None or r.user_id in wanted:
+                out[r.user_id].append(OwnedEmail(email, r.unlinked_at is None, r.phone_id, start, end))
     for mine in out.values():
         mine.sort(key=lambda o: not o.current)
     return out
+
+
+def recordings_of(owned: Collection[OwnedEmail]):
+    """SQL condition: the recordings that count for these emails."""
+    parts = []
+    for o in owned:
+        one = [Recording.email == o.email]
+        if o.start is not None:
+            one.append(Recording.recorded_at >= o.start)
+        if o.end is not None:
+            one.append(Recording.recorded_at < o.end)
+        parts.append(and_(*one))
+    return or_(*parts) if parts else false()
+
+
+def owns(owned: Collection[OwnedEmail], recording: Recording) -> bool:
+    return any(o.email == recording.email and (o.start is None or recording.recorded_at >= o.start)
+               and (o.end is None or recording.recorded_at < o.end) for o in owned)
+
+
+def _stored(moment: datetime | None) -> str | None:
+    """A moment as the database keeps it (UTC text), for comparing with recordings.recorded_at in plain SQL."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f") if moment is not None else None
 
 
 @dataclass(frozen=True)
@@ -221,12 +262,13 @@ async def earnings(
 ) -> dict[int, dict[str, Split]]:
     """user id → email → recording time and money by review status, for recording days start..end.
     The database does the summing through the (email, day) index; a few rows per phone come back."""
-    stretches = []  # (user id, email, first day, day after the last, rate)
+    stretches = []  # (user id, email, first day, day after the last, rate, recorded from, recorded until)
     for user_id, mine in owned.items():
         segments = book.segments(user_id)
         for o in mine:
             for seg in segments:
-                stretches.append((user_id, o.email, seg.start.isoformat(), seg.end.isoformat(), seg.rate))
+                stretches.append((user_id, o.email, seg.start.isoformat(), seg.end.isoformat(), seg.rate,
+                                  _stored(o.start), _stored(o.end)))
     out: dict[int, dict[str, Split]] = {u: {o.email: Split() for o in mine} for u, mine in owned.items()}
     where, period = [], {}
     if start is not None:
@@ -239,11 +281,12 @@ async def earnings(
         chunk = stretches[i : i + CHUNK]
         params = dict(period)
         rows = []
-        for n, (user_id, email, d_from, d_to, rate) in enumerate(chunk):
-            rows.append(f"(:u{n}, :e{n}, :f{n}, :t{n}, :r{n})")
-            params.update({f"u{n}": user_id, f"e{n}": email, f"f{n}": d_from, f"t{n}": d_to, f"r{n}": rate})
+        for n, (user_id, email, d_from, d_to, rate, t_from, t_to) in enumerate(chunk):
+            rows.append(f"(:u{n}, :e{n}, :f{n}, :t{n}, :r{n}, :a{n}, :b{n})")
+            params.update({f"u{n}": user_id, f"e{n}": email, f"f{n}": d_from, f"t{n}": d_to, f"r{n}": rate,
+                           f"a{n}": t_from, f"b{n}": t_to})
         sql = f"""
-            WITH stretch(user_id, email, d_from, d_to, rate) AS (VALUES {", ".join(rows)})
+            WITH stretch(user_id, email, d_from, d_to, rate, t_from, t_to) AS (VALUES {", ".join(rows)})
             SELECT s.user_id, s.email, r.status,
                    SUM(r.duration_ms) AS ms,
                    COALESCE(SUM(r.duration_ms * s.rate), 0) AS weighted,
@@ -251,6 +294,7 @@ async def earnings(
                    COUNT(*) AS n
             FROM stretch s
             JOIN recordings r ON r.email = s.email AND r.day >= s.d_from AND r.day < s.d_to
+                 AND (s.t_from IS NULL OR r.recorded_at >= s.t_from) AND (s.t_to IS NULL OR r.recorded_at < s.t_to)
             {"WHERE " + " AND ".join(where) if where else ""}
             GROUP BY s.user_id, s.email, r.status
         """

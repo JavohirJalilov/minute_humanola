@@ -60,6 +60,9 @@ class Backend:
     async def check_name(self, text: str) -> str:
         return (await self._json("POST", "/registration/name", json={"text": text}))["name"]
 
+    async def check_name_part(self, text: str) -> str:
+        return (await self._json("POST", "/registration/name-part", json={"text": text}))["name"]
+
     async def check_phone(self, text: str) -> str:
         return (await self._json("POST", "/registration/phone", json={"text": text}))["phone"]
 

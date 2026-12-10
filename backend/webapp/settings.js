@@ -1,17 +1,32 @@
-/* Settings (section 10, Admins): invite codes, the pay rate and the change history. The UseMinute sync has its own section.
+/* Settings (section 10, Admins): the invite code, company phones, the pay rate and the change history. The UseMinute sync has its own section.
    It opens from the gear in Users (APP-3). */
 (function () {
   "use strict";
   const { t, esc } = App;
 
-  function codeRow(c) {
+  /** The one invite code workers type in the Minute Data app. Every Admin sees it; the Super Admin changes it */
+  function inviteCard(d) {
+    const c = d.invite_code;
+    const change = d.can_change_invite_code
+      ? `<button class="btn sm ${c ? "ghost" : ""}" data-act="set-invite">${esc(t(c ? "Change" : "Set invite code"))}</button>` : "";
+    if (!c) {
+      return `<section class="card">${App.info(t("No invite code is set yet, so workers see none in the app."), true)}
+        ${change || `<small class="muted">${esc(t("Only the Super Admin can change the invite code."))}</small>`}</section>`;
+    }
+    return `<section class="card"><div class="invite-now"><span class="k">${esc(t("Current invite code"))}</span><b class="mono">${esc(c.code)}</b></div>
+      <small class="muted">${esc(t("Workers see this code in the app after they log in with their email, and use it to sign up in the Minute Data app."))}</small>
+      <small class="muted">${esc(t("Set by {name}, {date}", { name: c.changed_by || "—", date: App.moment(c.changed_at) }))}</small>
+      <div class="invite-actions"><button class="btn sm ghost" data-act="copy" data-value="${esc(c.code)}">${App.icon("copy", "sm")}${esc(t("Copy"))}</button>${change}</div>
+      ${change ? "" : `<small class="muted">${esc(t("Only the Super Admin can change the invite code."))}</small>`}</section>`;
+  }
+
+  /** A phone the company hands out: only a phone listed here can be linked by its QR code */
+  function phoneRow(p) {
     return `<div class="item col"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
-        <div class="main"><b class="mono">${esc(c.code)}</b><span>${esc([c.label, c.staff ? t("Staff: {name}", { name: c.staff.name }) : ""].filter(Boolean).join(" · ") || t("No label"))}</span>
-          <span>${esc(t("Used by {count} · added by {name}, {date}", { count: c.uses, name: c.created_by || "—", date: App.moment(c.created_at) }))}</span></div>
-        <label class="switch" aria-label="${esc(t("Active"))}"><input type="checkbox" data-code-active="${c.id}" ${c.is_active ? "checked" : ""}><i></i></label></div>
-      <div class="actions"><button class="btn sm ghost" data-act="copy" data-value="${esc(c.code)}">${App.icon("copy", "sm")}${esc(t("Copy"))}</button>
-        <button class="btn sm ghost" data-act="edit-code" data-id="${c.id}">${esc(t("Edit"))}</button>
-        ${c.uses ? "" : `<button class="btn sm danger" data-act="delete-code" data-id="${c.id}" data-code="${esc(c.code)}">${esc(t("Delete"))}</button>`}</div></div>`;
+        <div class="main"><b class="mono">${esc(p.phone_id)}</b><span>${esc(p.email)}</span>
+          <span>${esc(t("added by {name}, {date}", { name: p.created_by || "—", date: App.moment(p.created_at) }))}</span></div>
+        ${p.user ? App.chip(p.user.name, "ok") : App.chip(t("Not linked"))}</div>
+      <div class="actions"><button class="btn sm danger" data-act="remove-phone" data-id="${p.id}" data-phone="${esc(p.phone_id)}">${esc(t("Remove"))}</button></div></div>`;
   }
 
   function rateRows(r) {
@@ -39,10 +54,12 @@
     "settings.invite_code.created": "Invite code added", "settings.invite_code.changed": "Invite code changed",
     "settings.invite_code.activated": "Invite code switched on", "settings.invite_code.deactivated": "Invite code switched off",
     "settings.invite_code.deleted": "Invite code deleted", "settings.rate.added": "Rate set",
+    "settings.company_phone.added": "Company phone added", "settings.company_phone.removed": "Company phone removed",
   };
   function historyRow(h) {
     const d = h.details || {};
     let what = d.code || "";
+    if (h.action === "settings.invite_code.changed" && d.before) what = `${d.before} → ${d.code}`;
     if (h.action === "settings.rate.added") what = [d.amount === null ? t("own rate ended") : App.money(d.amount), t("from {date}", { date: App.day(d.start_date) }), h.about ? h.about.name : t("company")].join(" · ");
     return `<div class="item"><span class="main"><b>${esc(t(ACTIONS[h.action] || h.action))}</b><span>${esc(what)}</span>
       <span>${esc(App.moment(h.at))} · ${esc(h.by ? h.by.name : t("System"))}</span></span></div>`;
@@ -55,64 +72,56 @@
       const d = await App.get("/settings");
       App.cache.settings = d;
       let html = App.head(t("03 — Users"), t("Settings"));
-      html += App.labelRow(t("Invite codes"), String(d.invite_codes.length));
-      html += `<button class="btn ghost" data-act="add-code">${esc(t("Add invite code"))}</button>`;
-      html += d.invite_codes.length ? `<div class="list">${d.invite_codes.map(codeRow).join("")}</div>` : App.empty(t("No invite codes yet. Workers need one to link their phone."));
+      html += App.labelRow(t("Invite code")) + inviteCard(d);
+      html += App.labelRow(t("Company phones"), String(d.company_phones.length));
+      html += `<button class="btn ghost" data-act="add-phone">${esc(t("Add company phone"))}</button>`;
+      html += d.company_phones.length ? `<div class="list">${d.company_phones.map(phoneRow).join("")}</div>`
+        : App.empty(t("No company phones yet. A worker can link a company phone by its QR code only after it is added here."));
       html += App.labelRow(t("Pay rate")) + rateRows(d.rates);
       html += App.labelRow(t("Change history")); // SET-16
       html += d.history.length ? `<div class="list">${d.history.map(historyRow).join("")}</div>` : App.empty(t("No changes yet."));
       return html;
     },
-    mount(main) {
-      main.querySelectorAll("[data-code-active]").forEach((box) => box.addEventListener("change", async () => {
-        box.disabled = true;
-        try {
-          await App.api("PATCH", `/settings/invite-codes/${box.dataset.codeActive}`, { is_active: box.checked });
-          App.toast(t(box.checked ? "Switched on" : "Switched off. Workers who linked with it stay linked."));
-          await App.refresh();
-        } catch (e) { box.checked = !box.checked; box.disabled = false; App.toast(App.errorText(e)); }
-      }));
-    },
   });
 
-  async function staffOptions(selected) {
-    const staff = (await App.get("/staff-options")).staff;
-    return `<option value="">${esc(t("Nobody"))}</option>` + staff.map((s) => `<option value="${s.id}" ${s.id === selected ? "selected" : ""}>${esc(s.name)}</option>`).join("");
-  }
+  // ---- the invite code: one at a time, changed by the Super Admin
 
-  App.actions["add-code"] = async () => {
-    const options = await staffOptions(null);
+  App.actions["set-invite"] = async () => {
+    const now = App.cache.settings.invite_code;
     const made = await App.sheet({
-      title: t("Add invite code"),
-      body: `<label class="field"><span>${esc(t("Code"))}</span><input class="input code" name="code" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="${esc(t("Empty: make one up for me"))}">
-          <small>${esc(t("8 Latin letters and digits."))}</small></label>
-        <label class="field"><span>${esc(t("Label"))}</span><input class="input" name="label" maxlength="100" placeholder="${esc(t("For example: a team or a place"))}"></label>
-        <label class="field"><span>${esc(t("Belongs to staff member"))}</span><select class="input" name="staff">${options}</select>
-          <small>${esc(t("Workers who link with it are assigned to this staff member."))}</small></label>`,
+      title: t(now ? "Change invite code" : "Set invite code"),
+      body: `${now ? `<p class="lead">${esc(t("Now: {code}. Workers will see the new code straight away.", { code: now.code }))}</p>` : ""}
+        <label class="field"><span>${esc(t("New invite code"))}</span>
+          <input class="input code" name="code" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+          <small>${esc(t("8 Latin letters and digits."))}</small></label>`,
+      submit: t("Save"),
+      onSubmit: (f) => App.api("PUT", "/settings/invite-code", { code: f.code.value.trim() }),
+    });
+    if (made) { App.toast(t("Invite code is now {code}", { code: made.code })); await App.refresh(); }
+  };
+
+  // ---- company phones: the list a scanned QR code is checked against
+
+  App.actions["add-phone"] = async () => {
+    const made = await App.sheet({
+      title: t("Add company phone"),
+      body: `<label class="field"><span>${esc(t("Phone ID"))}</span><input class="input code" name="phone_id" maxlength="32" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <small>${esc(t("As on the phone's label, for example PHN-0002."))}</small></label>
+        <label class="field"><span>${esc(t("Phone email"))}</span><input class="input" name="email" type="email" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <small>${esc(t("The UseMinute email this phone records under. Both must match the phone's QR code."))}</small></label>`,
       submit: t("Add"),
-      onSubmit: (f) => App.post("/settings/invite-codes", { code: f.code.value.trim() || null, label: f.label.value, staff_id: f.staff.value ? Number(f.staff.value) : null }),
+      onSubmit: (f) => App.post("/settings/company-phones", { phone_id: f.phone_id.value.trim(), email: f.email.value.trim() }),
     });
-    if (made) { App.toast(t("Code {code} added", { code: made.code })); await App.refresh(); }
+    if (made) { App.toast(t("Phone {id} added", { id: made.phone_id })); await App.refresh(); }
   };
 
-  App.actions["edit-code"] = async (el) => {
-    const c = App.cache.settings.invite_codes.find((x) => x.id === Number(el.dataset.id));
-    const options = await staffOptions(c.staff ? c.staff.id : null);
+  App.actions["remove-phone"] = async (el) => {
     const ok = await App.sheet({
-      title: t("Code {code}", { code: c.code }),
-      body: `<label class="field"><span>${esc(t("Label"))}</span><input class="input" name="label" maxlength="100" value="${esc(c.label)}"></label>
-        <label class="field"><span>${esc(t("Belongs to staff member"))}</span><select class="input" name="staff">${options}</select></label>`,
-      onSubmit: (f) => App.api("PATCH", `/settings/invite-codes/${c.id}`, { label: f.label.value, staff_id: f.staff.value ? Number(f.staff.value) : null }),
+      title: t("Remove phone {id}?", { id: el.dataset.phone }),
+      body: `<p class="lead">${esc(t("Nobody can link it by its QR code any more. A worker who has it linked stays linked."))}</p>`,
+      submit: t("Remove"), danger: true, onSubmit: () => App.api("DELETE", `/settings/company-phones/${el.dataset.id}`),
     });
-    if (ok) { App.toast(t("Saved")); await App.refresh(); }
-  };
-
-  App.actions["delete-code"] = async (el) => {
-    const ok = await App.sheet({
-      title: t("Delete code {code}?", { code: el.dataset.code }), body: `<p class="lead">${esc(t("Nobody has used it, so it can be deleted."))}</p>`,
-      submit: t("Delete"), danger: true, onSubmit: () => App.api("DELETE", `/settings/invite-codes/${el.dataset.id}`),
-    });
-    if (ok) { App.toast(t("Deleted")); await App.refresh(); }
+    if (ok) { App.toast(t("Removed")); await App.refresh(); }
   };
 
   // ---- a new rate (SET-7..11)

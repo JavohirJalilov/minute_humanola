@@ -107,23 +107,30 @@ async def test_only_admins_open_the_useminute_section(client, team):
     assert "useminute" not in (await client.get("/api/me", headers=auth(team.staff))).json()["sections"]
 
 
-# ---- linking only a real account
+# ---- linking an email UseMinute doesn't know yet
 
 
 async def to_email_step(client, user):
-    await add_code("87GSGM84")
-    r = await client.post("/api/link/invite", json={"code": "87gsgm84"}, headers=auth(user))
+    r = await client.get("/api/link", headers=auth(user))
     assert r.json()["step"] == "email"
 
 
-async def test_an_email_that_is_no_useminute_account_gets_no_code(client, remote, settings, team, mailbox):
+async def test_an_email_not_on_useminute_yet_can_be_linked(client, remote, settings, team, mailbox):
+    """Someone new signs up in the Minute app and registers here at the same time: their account reaches
+    us with a later sync, so the email isn't looked up. Only a switched-off account is refused."""
     remote.accounts = [account("real@example.com"), account("off@example.com", disabled=True)]
     await doppi.run(settings)
+    await to_email_step(client, team.cem)
+    r = await client.post("/api/link/email", json={"email": "new@example.com"}, headers=auth(team.cem))
+    assert r.json()["step"] == "code" and mailbox.sent[-1]["to"] == "new@example.com"
+    r = await client.post("/api/link/verify", json={"code": mailbox.code}, headers=auth(team.cem))
+    assert r.json()["step"] == "linked"
+    progress = (await client.get("/api/progress", headers=auth(team.cem))).json()
+    assert [p["email"] for p in progress["phones"]] == ["new@example.com"] and progress["total"]["minutes"] == 0
     await to_email_step(client, team.bek)
-    r = await client.post("/api/link/email", json={"email": "typo@example.com"}, headers=auth(team.bek))
-    assert r.status_code == 400 and r.json()["detail"]["code"] == "email_unknown" and not mailbox.sent
+    sent = len(mailbox.sent)
     r = await client.post("/api/link/email", json={"email": "off@example.com"}, headers=auth(team.bek))
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "account_off" and not mailbox.sent
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "account_off" and len(mailbox.sent) == sent
     r = await client.post("/api/link/email", json={"email": "Real@Example.com"}, headers=auth(team.bek))
     assert r.json()["step"] == "code" and mailbox.sent
     r = await client.post("/api/link/verify", json={"code": mailbox.code}, headers=auth(team.bek))

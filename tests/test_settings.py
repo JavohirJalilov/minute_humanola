@@ -24,80 +24,65 @@ async def page(client, who) -> dict:
     return r.json()
 
 
-# ---- invite codes
+# ---- the invite code: one at a time, changed by the Super Admin
 
 
-async def test_adding_a_code_by_typing_it_or_generating_one(client, team):
-    r = await client.post("/api/settings/invite-codes", json={"code": " 87gsgm84 ", "label": "Chilonzor  team", "staff_id": team.staff.id},
-                          headers=auth(team.admin))
-    assert r.status_code == 200 and r.json()["code"] == "87GSGM84"  # SET-2
-    r = await client.post("/api/settings/invite-codes", json={"label": "Generated"}, headers=auth(team.admin))
-    generated = r.json()["code"]
-    assert len(generated) == 8 and generated.isalnum() and generated == generated.upper() and generated.isascii()
-
-    codes = {c["code"]: c for c in (await page(client, team.admin))["invite_codes"]}
-    typed = codes["87GSGM84"]  # SET-1
-    assert typed["label"] == "Chilonzor team" and typed["staff"] == {"id": team.staff.id, "name": "Sam Staff"}
-    assert typed["is_active"] is True and typed["created_by"] == "Ada Admin" and typed["created_at"] and typed["uses"] == 0
-    assert codes[generated]["staff"] is None
+async def put_code(client, who, code):
+    return await client.put("/api/settings/invite-code", json={"code": code}, headers=auth(who))
 
 
-@pytest.mark.parametrize("code", ["SHORT", "TOOLONG123", "87GSGM8!", "87GSGM 4", "АБВГДЕЖЗ"])
-async def test_a_code_is_8_latin_letters_and_digits(client, team, code):
-    r = await client.post("/api/settings/invite-codes", json={"code": code}, headers=auth(team.admin))
-    assert r.status_code == 400 and r.json()["detail"]["code"] == "code_format"
+async def test_the_super_admin_sets_and_changes_the_invite_code(client, team):
+    first = await page(client, team.admin)
+    assert first["invite_code"] is None and first["can_change_invite_code"] is False
+    assert (await page(client, team.boss))["can_change_invite_code"] is True
+    r = await put_code(client, team.admin, "87GSGM84")  # an Admin sees it but doesn't change it
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "super_admin_only"
+    r = await put_code(client, team.boss, " 87gsgm84 ")  # case and spaces around it don't matter
+    assert r.status_code == 200 and r.json() == {"code": "87GSGM84"}
+    shown = (await page(client, team.admin))["invite_code"]
+    assert (shown["code"], shown["changed_by"]) == ("87GSGM84", "Boss Super") and shown["changed_at"]
 
-
-async def test_codes_are_unique(client, team):
-    await add_code("87GSGM84")
-    r = await client.post("/api/settings/invite-codes", json={"code": "87gsgm84"}, headers=auth(team.admin))
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "code_exists"
-
-
-async def test_a_code_can_be_used_by_any_number_of_workers_while_active(client, team, mailbox):
-    invite = await add_code()
-    for worker in (team.bek, team.cem):
-        assert (await client.post("/api/link/invite", json={"code": "87GSGM84"}, headers=auth(worker))).status_code == 200  # SET-3
-    r = await client.patch(f"/api/settings/invite-codes/{invite.id}", json={"is_active": False}, headers=auth(team.admin))
-    assert r.json()["is_active"] is False
-    extra = await add_user(60, "Extra Worker")
-    r = await client.post("/api/link/invite", json={"code": "87GSGM84"}, headers=auth(extra))
-    assert r.status_code == 400 and r.json()["detail"]["code"] == "invite_wrong"  # SET-4: stops new workers
-
-
-async def test_workers_already_linked_with_a_deactivated_code_stay_linked(client, team):
-    invite = await add_code()
-    await link(team.bek, "cam-02@example.com", invite.id)
-    await client.patch(f"/api/settings/invite-codes/{invite.id}", json={"is_active": False}, headers=auth(team.admin))
-    assert (await client.get("/api/link", headers=auth(team.bek))).json()["step"] == "linked"  # SET-4
-    listed = next(c for c in (await page(client, team.admin))["invite_codes"] if c["id"] == invite.id)
-    assert listed["uses"] == 1 and listed["is_active"] is False
-
-
-async def test_a_used_code_cannot_be_deleted_only_deactivated(client, team):
-    used, unused = await add_code("USED0001"), await add_code("FREE0001")
-    await link(team.bek, "cam-02@example.com", used.id)
-    r = await client.delete(f"/api/settings/invite-codes/{used.id}", headers=auth(team.admin))
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "code_used"  # SET-5
-    assert (await client.delete(f"/api/settings/invite-codes/{unused.id}", headers=auth(team.admin))).status_code == 200
+    clock.shift(timedelta(minutes=1))
+    assert (await put_code(client, team.boss, "NEWCODE2")).json() == {"code": "NEWCODE2"}
+    assert (await page(client, team.admin))["invite_code"]["code"] == "NEWCODE2"
+    async with db.ReadSession() as s:  # the earlier one is kept, switched off
+        assert {c.code: c.is_active for c in await s.scalars(select(InviteCode))} == {"87GSGM84": False, "NEWCODE2": True}
+    # back to an earlier code: it is the current one again, and there is still one
+    clock.shift(timedelta(minutes=1))
+    assert (await put_code(client, team.boss, "87GSGM84")).status_code == 200
+    assert (await page(client, team.admin))["invite_code"]["code"] == "87GSGM84"
     async with db.ReadSession() as s:
-        assert [c.code for c in await s.scalars(select(InviteCode))] == ["USED0001"]
-    # a code someone has entered but not finished linking with counts as used too
-    pending = await add_code("PEND0001")
-    await client.post("/api/link/invite", json={"code": "PEND0001"}, headers=auth(team.cem))
-    assert (await client.delete(f"/api/settings/invite-codes/{pending.id}", headers=auth(team.admin))).status_code == 409
+        assert {c.code: c.is_active for c in await s.scalars(select(InviteCode))} == {"87GSGM84": True, "NEWCODE2": False}
+    history = (await page(client, team.admin))["history"]
+    assert [(h["action"], h["by"]["name"], h["details"]["before"], h["details"]["code"]) for h in history] == [
+        ("settings.invite_code.changed", "Boss Super", "NEWCODE2", "87GSGM84"),
+        ("settings.invite_code.changed", "Boss Super", "87GSGM84", "NEWCODE2"),
+        ("settings.invite_code.changed", "Boss Super", None, "87GSGM84"),
+    ]
+    # saving the same code again changes nothing
+    assert (await put_code(client, team.boss, "87GSGM84")).status_code == 200
+    assert len((await page(client, team.admin))["history"]) == 3
 
 
-async def test_a_code_can_be_given_to_a_staff_member_or_taken_back(client, team):
-    invite = await add_code()
-    patch = lambda **body: client.patch(f"/api/settings/invite-codes/{invite.id}", json=body, headers=auth(team.admin))  # noqa: E731
-    assert (await patch(staff_id=team.cem.id)).status_code == 400  # not a staff member
-    assert (await patch(staff_id=team.staff2.id, label="Sara's team")).status_code == 200
-    listed = (await page(client, team.admin))["invite_codes"][0]
-    assert listed["staff"]["name"] == "Sara Staff" and listed["label"] == "Sara's team"
-    assert (await patch(staff_id=None)).status_code == 200
-    assert (await page(client, team.admin))["invite_codes"][0]["staff"] is None
-    assert (await client.patch("/api/settings/invite-codes/999", json={"label": "x"}, headers=auth(team.admin))).status_code == 404
+@pytest.mark.parametrize("code", ["", "SHORT", "TOOLONG123", "87GSGM8!", "87GSGM 4", "АБВГДЕЖЗ"])
+async def test_a_code_is_8_latin_letters_and_digits(client, team, code):
+    r = await put_code(client, team.boss, code)
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "code_format"
+    assert (await page(client, team.boss))["invite_code"] is None
+
+
+async def test_a_worker_sees_the_invite_code_once_logged_in_with_their_email(client, team, mailbox):
+    """Nobody types an invite code to get in: the email is enough. Logged in, they are shown the code to
+    use in the Minute Data app."""
+    await put_code(client, team.boss, "87GSGM84")
+    state = (await client.get("/api/link", headers=auth(team.bek))).json()
+    assert state["step"] == "email" and "invite_code" not in state  # not before they are in
+    assert (await client.post("/api/link/email", json={"email": "cam-07@example.com"}, headers=auth(team.bek))).json()["step"] == "code"
+    linked = (await client.post("/api/link/verify", json={"code": mailbox.code}, headers=auth(team.bek))).json()
+    assert linked["step"] == "linked" and linked["invite_code"] == "87GSGM84"
+    await put_code(client, team.boss, "NEWCODE2")  # changed: everyone sees the new one at once
+    for worker in (team.bek, team.ali):
+        assert (await client.get("/api/link", headers=auth(worker))).json()["invite_code"] == "NEWCODE2"
 
 
 # ---- the pay rate
@@ -269,20 +254,14 @@ async def test_sync_now_starts_a_sync_and_a_second_press_is_refused(client, team
 
 
 async def test_every_settings_change_is_listed_with_who_and_when(client, team):
-    invite = (await client.post("/api/settings/invite-codes", json={"code": "87GSGM84", "label": "A"}, headers=auth(team.admin))).json()
-    await client.patch(f"/api/settings/invite-codes/{invite['id']}", json={"is_active": False}, headers=auth(team.admin2))
-    await client.patch(f"/api/settings/invite-codes/{invite['id']}", json={"label": "B"}, headers=auth(team.boss))
+    await put_code(client, team.boss, "87GSGM84")
     await client.post("/api/settings/rates", json={"amount": 20_000}, headers=auth(team.admin))
-    await client.post("/api/settings/rates", json={"scope": "worker", "user_id": team.ali.id, "amount": 30_000}, headers=auth(team.admin))
-    await client.delete(f"/api/settings/invite-codes/{invite['id']}", headers=auth(team.admin))
+    await client.post("/api/settings/rates", json={"scope": "worker", "user_id": team.ali.id, "amount": 30_000}, headers=auth(team.admin2))
     history = (await page(client, team.admin))["history"]  # SET-16, newest first
     assert [(h["action"], h["by"]["name"]) for h in history] == [
-        ("settings.invite_code.deleted", "Ada Admin"),
-        ("settings.rate.added", "Ada Admin"),
+        ("settings.rate.added", "Adam Admin"),
         ("settings.rate.added", "Ada Admin"),
         ("settings.invite_code.changed", "Boss Super"),
-        ("settings.invite_code.deactivated", "Adam Admin"),
-        ("settings.invite_code.created", "Ada Admin"),
     ]
     assert all(h["at"] for h in history)
-    assert history[1]["about"]["name"] == "Ali Worker" and history[1]["details"]["amount"] == 30_000
+    assert history[0]["about"]["name"] == "Ali Worker" and history[0]["details"]["amount"] == 30_000

@@ -178,7 +178,7 @@ def linked(session: AsyncSession, settings: Settings, user: User, email: str, fo
     lang = user.language
     text = t(lang, "✅ Your UseMinute account <b>{email}</b> is linked.", email=escape(email)) + "\n"
     text += t(lang, "Recordings found: <b>{count}</b>.", count=found) if found else \
-        t(lang, "No recordings were found yet. They appear here after UseMinute receives them.")
+        t(lang, "You do not have any recordings yet. Please wait a little.")
     outbox.send(session, user, text, app_buttons(settings, lang), purpose="link.created")
 
 

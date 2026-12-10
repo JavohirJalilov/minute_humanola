@@ -66,7 +66,28 @@ main { flex: 1; padding: 20px 16px calc(104px + var(--safe-b)); display: flex; f
 h1 { margin: 0; font-size: 30px; line-height: 1.1; font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
 h2 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
 .lead { margin: 0; font-size: 15px; line-height: 1.5; color: var(--muted2); }
-.head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.head-row > .head { flex: 1 1 150px; min-width: 0; }
+/* The invite code for the Minute Data app, top right of My Progress. Nothing in it is cut off or broken in
+   the middle: the code stays on one line, the label wraps between words, and the button goes under them
+   when there is no room beside. On a phone the button is the icon alone, so the chip fits next to the
+   title; when even that leaves no room the chip goes under the title, still on the right */
+.invite-chip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; flex: 0 1 auto; max-width: 100%; margin-left: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 8px 8px 8px 12px; }
+.invite-chip .what { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: min-content; }
+.invite-chip .k { font: 500 11px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; overflow-wrap: break-word; }
+.invite-chip b { font-size: 16px; font-weight: 600; letter-spacing: .06em; white-space: nowrap; user-select: all; -webkit-user-select: all; }
+.invite-chip .btn { flex: 0 0 auto; height: auto; min-height: 40px; min-width: 44px; padding: 6px 12px; gap: 6px; white-space: nowrap; }
+.invite-chip.wide { margin: 0; border: 0; padding: 0; background: none; justify-content: space-between; }
+.invite-now { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.invite-now .k { font: 500 11px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; overflow-wrap: break-word; }
+.invite-now b { font-size: 26px; letter-spacing: .08em; white-space: nowrap; user-select: all; -webkit-user-select: all; }
+.invite-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+@media (max-width: 480px) {
+  .head-row > .invite-chip { padding: 6px 6px 6px 10px; }
+  .head-row > .invite-chip .btn { padding: 6px; }
+  .head-row > .invite-chip .btn span { display: none; }
+}
 .label-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; }
 .note { margin: 0; font: 400 11px var(--mono); color: var(--muted); text-align: center; }
 

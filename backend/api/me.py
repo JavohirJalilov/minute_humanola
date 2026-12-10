@@ -22,10 +22,6 @@ class LanguageIn(BaseModel):
     language: str
 
 
-class InviteIn(BaseModel):
-    code: str = ""
-
-
 class EmailIn(BaseModel):
     email: str = ""
 
@@ -37,7 +33,7 @@ class CodeIn(BaseModel):
 class CompanyPhoneIn(BaseModel):
     """What the QR code of a company phone says"""
 
-    invite_code: str = ""
+    invite_code: str = ""  # printed in the QR code, for the Minute Data app; not needed to link
     phone_id: str = ""
     email: str = ""
 
@@ -116,12 +112,6 @@ async def link_state(user: CurrentUser, session: SessionDep) -> dict:
     return await linking.state(session, user)
 
 
-@router.post("/link/invite")
-async def link_invite(body: InviteIn, user: CurrentUser, session: SessionDep) -> dict:
-    await linking.submit_invite_code(session, user, body.code)
-    return await _state(session, user)
-
-
 @router.post("/link/email")
 async def link_email(body: EmailIn, user: CurrentUser, session: SessionDep, settings: SettingsDep) -> dict:
     await linking.request_code(session, settings, user, body.email)
@@ -151,7 +141,7 @@ async def link_verify(body: CodeIn, user: CurrentUser, session: SessionDep, sett
 async def link_company_phone(body: CompanyPhoneIn, user: CurrentUser, session: SessionDep, settings: SettingsDep,
                              background: BackgroundTasks) -> dict:
     """A phone the company handed out: linked in one step with what its QR code says."""
-    linked = await linking.link_company_phone(session, settings, user, body.invite_code, body.phone_id, body.email)
+    linked = await linking.link_company_phone(session, settings, user, body.phone_id, body.email)
     background.add_task(jobs.after_link, settings, user.id, linked.link.email)
     return await _state(session, user)
 
@@ -281,8 +271,8 @@ async def recording_video(recording_id: str, user: CurrentUser, session: Session
     who see the recording may open it: the worker, their staff member and Admins."""
     target = await visible_user(session, settings, user, user_id)
     recording = await session.get(Recording, recording_id)
-    owned = [o.email for o in (await amounts.owned_emails(session, [target.id])).get(target.id, [])]
-    if recording is None or recording.email not in owned:
+    owned = (await amounts.owned_emails(session, [target.id])).get(target.id, [])
+    if recording is None or not amounts.owns(owned, recording):
         raise AppError("not_found", "This recording was not found", 404)
     await session.commit()  # nothing waits on the database while UseMinute answers
     try:
